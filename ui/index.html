@@ -120,6 +120,9 @@
             <p class="view-hint">Other MCP clients (JSON config):</p>
             <div class="copy-row"><code id="agent-cmd-json"></code><button class="icon-btn sm" data-copy="agent-cmd-json" aria-label="Copy JSON" title="Copy"><svg class="i"><use href="icons.svg#copy"/></svg></button></div>
           </div>
+          <div class="view-head spaced"><h2>Agent folder</h2></div>
+          <p class="view-hint">Agent file transfers can only read from and write to this folder on your computer.</p>
+          <div class="copy-row"><code id="agent-folder"></code><button class="icon-btn sm" id="agent-folder-open" aria-label="Open agent folder" title="Open folder"><svg class="i"><use href="icons.svg#folder-open"/></svg></button></div>
           <div class="view-head spaced"><h2>Shared hosts</h2></div>
           <p class="view-hint"><b>Read</b>: list, read and download files. <b>Full</b>: also run commands, write and upload. Agents never see a password prompt, so hosts need key login.</p>
           <ul class="item-list compact" id="agent-hosts"></ul>
@@ -249,6 +252,7 @@
           <div class="field">
             <label for="f-user">User</label>
             <input id="f-user" name="user" autocomplete="off" spellcheck="false" placeholder="root">
+            <small class="err" data-for="user"></small>
           </div>
           <div class="field">
             <label for="f-port">Port</label>

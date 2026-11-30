@@ -40,12 +40,15 @@ fn agent_log(limit: usize) -> Vec<serde_json::Value> {
 /// Folders and files the UI may show or reveal.
 #[tauri::command]
 fn paths(app: AppHandle) -> Result<serde_json::Value, String> {
+    let agent_folder = mcp::default_agent_folder();
+    let _ = std::fs::create_dir_all(&agent_folder);
     Ok(serde_json::json!({
         "sshDir": sshconfig::ssh_dir(),
         "sshConfig": sshconfig::path(),
         "logs": pty::logs_dir(&app)?,
         "state": state::state_path(),
         "agentLog": mcp::log_path(),
+        "agentFolder": agent_folder,
         "exe": std::env::current_exe().map_err(|e| e.to_string())?,
     }))
 }

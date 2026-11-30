@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::{BufRead, Write},
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
@@ -35,6 +35,56 @@ enum Access {
 struct Policy {
     enabled: bool,
     hosts: HashMap<String, Access>,
+    /// The only local folder agent file transfers may read from or write to.
+    folder: PathBuf,
+}
+
+/// Default local folder for agent file transfers.
+pub fn default_agent_folder() -> PathBuf {
+    sshconfig::home()
+        .join("Documents")
+        .join("Hostdeck")
+        .join("agent-files")
+}
+
+/// Resolve `p` (relative to `base`, or absolute) and refuse anything outside `base`.
+/// Symlinks and `..` are resolved before the check, so neither can escape.
+fn confine(base: &Path, p: &str, must_exist: bool) -> Result<PathBuf, String> {
+    let outside = || {
+        format!(
+            "Local paths must be inside the agent folder {}",
+            base.display()
+        )
+    };
+    std::fs::create_dir_all(base).map_err(|e| e.to_string())?;
+    let root = base.canonicalize().map_err(|e| e.to_string())?;
+    let given = Path::new(p);
+    if given
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(outside());
+    }
+    let joined = if given.is_absolute() {
+        given.to_path_buf()
+    } else {
+        root.join(given)
+    };
+    let resolved = if must_exist {
+        joined.canonicalize().map_err(|e| format!("{p}: {e}"))?
+    } else {
+        let name = joined.file_name().ok_or_else(outside)?.to_owned();
+        let parent = joined.parent().ok_or_else(outside)?;
+        if !given.is_absolute() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        parent.canonicalize().map_err(|_| outside())?.join(name)
+    };
+    if resolved.starts_with(&root) && resolved != root {
+        Ok(resolved)
+    } else {
+        Err(outside())
+    }
 }
 
 impl Policy {
@@ -58,6 +108,10 @@ impl Policy {
         Policy {
             enabled: a["enabled"].as_bool() == Some(true),
             hosts,
+            folder: a["folder"]
+                .as_str()
+                .filter(|f| !f.trim().is_empty())
+                .map_or_else(default_agent_folder, PathBuf::from),
         }
     }
 
@@ -124,14 +178,14 @@ fn tools() -> Value {
         },
         {
             "name": "download_file",
-            "description": "Copy a remote file to a path on this computer over SFTP. Needs 'read' access.",
+            "description": "Copy a remote file into the user's agent folder on this computer over SFTP. local_path is relative to that folder (absolute paths must point inside it). Needs 'read' access.",
             "inputSchema": { "type": "object", "required": ["host", "remote_path", "local_path"], "properties": {
                 "host": host, "remote_path": { "type": "string" }, "local_path": { "type": "string" }
             } }
         },
         {
             "name": "upload_file",
-            "description": "Copy a file from this computer to the host over SFTP. Needs 'full' access.",
+            "description": "Copy a file from the user's agent folder on this computer to the host over SFTP. local_path is relative to that folder (absolute paths must point inside it). Needs 'full' access.",
             "inputSchema": { "type": "object", "required": ["host", "local_path", "remote_path"], "properties": {
                 "host": host, "local_path": { "type": "string" }, "remote_path": { "type": "string" }
             } }
@@ -297,10 +351,11 @@ async fn call(policy: &Policy, name: &str, args: &Value) -> Result<String, Strin
             let host = host()?;
             policy.require(host, Access::Read)?;
             let (s, _child) = sftp::connect(host).await?;
+            let local = confine(&policy.folder, arg(args, "local_path")?, false)?;
             let n = sftp::download(
                 &s,
                 arg(args, "remote_path")?.into(),
-                arg(args, "local_path")?,
+                &local.to_string_lossy(),
                 |_, _| {},
             )
             .await?;
@@ -310,9 +365,10 @@ async fn call(policy: &Policy, name: &str, args: &Value) -> Result<String, Strin
             let host = host()?;
             policy.require(host, Access::Full)?;
             let (s, _child) = sftp::connect(host).await?;
+            let local = confine(&policy.folder, arg(args, "local_path")?, true)?;
             let n = sftp::upload(
                 &s,
-                arg(args, "local_path")?,
+                &local.to_string_lossy(),
                 arg(args, "remote_path")?.into(),
                 |_, _| {},
             )
@@ -520,6 +576,42 @@ mod tests {
         );
         assert_eq!(entry["detail"], "rm -rf /");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_file_paths_are_confined() {
+        let base = std::env::temp_dir().join(format!("hostdeck-confine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = {
+            std::fs::create_dir_all(&base).unwrap();
+            base.canonicalize().unwrap()
+        };
+        assert_eq!(
+            confine(&base, "out.txt", false).unwrap(),
+            root.join("out.txt")
+        );
+        assert_eq!(
+            confine(&base, "sub/dir/out.txt", false).unwrap(),
+            root.join("sub").join("dir").join("out.txt")
+        );
+        assert!(confine(&base, "../escape.txt", false).is_err());
+        assert!(confine(&base, "sub/../../escape.txt", false).is_err());
+        let outside = std::env::temp_dir().join("hostdeck-outside.txt");
+        assert!(
+            confine(&base, outside.to_str().unwrap(), false).is_err(),
+            "absolute path outside"
+        );
+        assert!(
+            confine(&base, "missing.txt", true).is_err(),
+            "upload source must exist"
+        );
+        std::fs::write(root.join("in.txt"), "x").unwrap();
+        assert!(
+            confine(&base, root.join("in.txt").to_str().unwrap(), true).is_ok(),
+            "absolute path inside"
+        );
+        assert!(confine(&base, ".", false).is_err() && confine(&base, "", false).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

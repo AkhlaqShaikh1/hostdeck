@@ -433,10 +433,9 @@ function addPane(ws, spec) {
   const search = new SearchAddon.SearchAddon();
   term.loadAddon(fit);
   term.loadAddon(search);
-  term.loadAddon(new WebLinksAddon.WebLinksAddon((e, uri) => {
-    if (!(e.ctrlKey || e.metaKey)) return toast('Ctrl+click to open links');
-    opener.openUrl(uri).catch((err) => toast(String(err), 'error'));
-  }));
+  term.loadAddon(new WebLinksAddon.WebLinksAddon((e, uri) => openLink(e, uri)));
+  // OSC 8 hyperlinks come from the server; xterm's default handler would window.open any scheme.
+  term.options.linkHandler = { activate: (e, uri) => openLink(e, uri), allowNonHttpProtocols: false };
   const el = h('div', { class: 'pane', style: `background:${THEMES[S.settings.theme].background}` });
   const pane = { id: uid(), ws, ...spec, term, fit, search, el, state: 'connecting', session: null, started: Date.now(), code: null, log: null, retries: 0 };
   ws.panes.push(pane);
@@ -477,6 +476,15 @@ function addPane(ws, spec) {
   start(pane);
   renderHosts();
   return pane;
+}
+
+// Terminal links are server-controlled text: only http(s), only on Ctrl+click, via the OS browser.
+function openLink(e, uri) {
+  if (!(e.ctrlKey || e.metaKey)) return toast('Ctrl+click to open links');
+  let url;
+  try { url = new URL(uri); } catch { return toast('Not a valid link', 'error'); }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return toast(`Blocked ${url.protocol} link`, 'error');
+  opener.openUrl(url.href).catch((err) => toast(String(err), 'error'));
 }
 
 // Input typed into one pane goes to every pane of the tab while broadcast is on.
@@ -887,8 +895,12 @@ function validate(v) {
   else if (/[\s*?!#"]/.test(v.alias) || v.alias.startsWith('-')) errs.alias = 'One word, no spaces or * ? ! # " and no leading -.';
   else if (hosts.some((x) => x.alias === v.alias && x.alias !== editing)) errs.alias = 'A host with this alias already exists.';
   if (!v.hostName) errs.hostName = 'Required.';
+  else if (!/^[A-Za-z0-9._:\[\]%][A-Za-z0-9._:\[\]%-]*$/.test(v.hostName)) errs.hostName = 'Letters, digits and . _ - : [ ] % only; no leading -.';
+  if (v.user && (/^-/.test(v.user) || /[\s'"`$;&|<>(){}*?!#]/.test(v.user))) errs.user = 'One word, no shell characters, no leading -.';
+  if (v.proxyJump && v.proxyJump !== 'none' && !v.proxyJump.split(',').every((hop) => /^(ssh:\/\/)?([A-Za-z0-9._][A-Za-z0-9._-]*@)?[A-Za-z0-9._:\[\]%][A-Za-z0-9._:\[\]%-]*$/.test(hop))) {
+    errs.proxyJump = '[user@]host[:port], comma-separated for several hops.';
+  }
   if (v.port && !(/^\d+$/.test(v.port) && +v.port >= 1 && +v.port <= 65535)) errs.port = '1–65535.';
-  if (/\s/.test(v.proxyJump)) errs.proxyJump = 'No spaces. Use commas for several hops.';
   if (v.serverAliveInterval && !/^\d+$/.test(v.serverAliveInterval)) errs.serverAliveInterval = 'Seconds, e.g. 30.';
   for (const k of LIST_FIELDS) if (v[k].some((f) => !FWD.test(f))) errs[k] = 'Each line: [bind:]port host:port';
   for (const k of TEXT_FIELDS) if (/["\r\n]/.test(v[k])) errs[k] = 'No quotes or line breaks.';
@@ -1616,6 +1628,7 @@ function renderAgents() {
   $('#agents-enabled').checked = S.agents.enabled;
   $('#agent-cmd-claude').textContent = `claude mcp add hostdeck -- "${exe}" mcp`;
   $('#agent-cmd-json').textContent = JSON.stringify({ mcpServers: { hostdeck: { command: exe, args: ['mcp'] } } });
+  $('#agent-folder').textContent = paths.agentFolder ?? '';
   $('[data-view="agents"]', $('.side-scroll')).classList.toggle('agents-off', !S.agents.enabled);
   $('#agent-hosts').replaceChildren(...hosts.map((x) => {
     const level = S.agents.hosts[x.alias] ?? 'off';
@@ -1662,6 +1675,7 @@ async function loadAgentLog() {
 
 for (const b of $$('[data-copy]')) b.addEventListener('click', () => copyText($(`#${b.dataset.copy}`).textContent, 'Copied'));
 $('#agent-log-open').addEventListener('click', () => paths.agentLog && opener.revealItemInDir(paths.agentLog).catch(() => toast('No activity yet')));
+$('#agent-folder-open').addEventListener('click', () => paths.agentFolder && opener.revealItemInDir(paths.agentFolder));
 $('#sb-agents').addEventListener('click', () => { toggleSidebar(false); showView('agents'); });
 
 // ================= settings =================

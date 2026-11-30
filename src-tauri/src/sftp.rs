@@ -388,10 +388,24 @@ pub fn local_parent(path: String) -> Option<String> {
 
 #[tauri::command]
 pub fn local_join(dir: String, name: String) -> Result<String, String> {
-    if name.contains(['/', '\\']) || name == ".." {
-        return Err("bad file name".into());
+    // Names come from the remote server. On Windows `C:x` is drive-relative and `a:b` is an
+    // alternate data stream, so ':' is refused along with separators and dot-names.
+    let single = matches!(
+        Path::new(&name).components().collect::<Vec<_>>().as_slice(),
+        [std::path::Component::Normal(_)]
+    );
+    if !single
+        || name.contains(['/', '\\', ':', '\0'])
+        || name.trim_end_matches(['.', ' ']).is_empty()
+    {
+        return Err(format!("unsafe file name from server: {name:?}"));
     }
-    Ok(PathBuf::from(dir).join(name).display().to_string())
+    let base = PathBuf::from(&dir);
+    let joined = base.join(&name);
+    if joined.parent() != Some(base.as_path()) {
+        return Err(format!("unsafe file name from server: {name:?}"));
+    }
+    Ok(joined.display().to_string())
 }
 
 #[cfg(test)]
@@ -497,5 +511,18 @@ mod tests {
         assert!(local_join("/tmp".into(), "../x".into()).is_err());
         assert!(local_join("/tmp".into(), "..".into()).is_err());
         assert!(local_join("/tmp".into(), "ok.txt".into()).is_ok());
+        for bad in [
+            "C:evil.bat",
+            "D:",
+            "file.txt:stream",
+            ".",
+            "...",
+            "a/b",
+            "a\\b",
+            "",
+            "nul\0",
+        ] {
+            assert!(local_join("/tmp".into(), bad.into()).is_err(), "{bad:?}");
+        }
     }
 }

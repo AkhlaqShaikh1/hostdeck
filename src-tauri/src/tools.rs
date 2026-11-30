@@ -92,7 +92,12 @@ pub fn list_keys() -> Result<Vec<Key>, String> {
 
 #[tauri::command]
 pub fn read_public_key(name: String) -> Result<String, String> {
-    if name.contains(['/', '\\']) || name.starts_with('.') {
+    let ok = !name.is_empty()
+        && !name.starts_with(['.', '-'])
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    if !ok {
         return Err("bad key name".into());
     }
     std::fs::read_to_string(sshconfig::ssh_dir().join(format!("{name}.pub")))

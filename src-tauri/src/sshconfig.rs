@@ -273,8 +273,45 @@ fn validate(h: &Host) -> Result<(), String> {
     if !h.port.is_empty() && h.port.parse::<u16>().map_or(true, |p| p == 0) {
         return Err("Port must be 1-65535".into());
     }
-    if h.proxy_jump.contains(char::is_whitespace) {
-        return Err("ProxyJump must not contain spaces (use commas for multiple hops)".into());
+    // Defense in depth: values can come from a pasted ssh command or a PuTTY import. Refuse a
+    // leading '-' (option injection when ssh re-invokes itself for ProxyJump) and shell
+    // metacharacters, which no real host or user name needs.
+    let host_ok = |s: &str| {
+        !s.starts_with('-')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-:[]%".contains(c))
+    };
+    if !host_ok(&h.host_name) {
+        return Err(
+            "HostName may only use letters, digits and . _ - : [ ] % and must not start with -"
+                .into(),
+        );
+    }
+    if h.user.starts_with('-')
+        || h.user.contains(|c: char| {
+            c.is_whitespace() || c.is_control() || "'\"`$;&|<>(){}*?!#".contains(c)
+        })
+    {
+        return Err(
+            "User must be one word without shell characters and must not start with -".into(),
+        );
+    }
+    let jump_ok = h.proxy_jump.is_empty()
+        || h.proxy_jump == "none"
+        || h.proxy_jump.split(',').all(|hop| {
+            let hop = hop.strip_prefix("ssh://").unwrap_or(hop);
+            let (user, host) = hop.rsplit_once('@').unwrap_or(("", hop));
+            !host.is_empty()
+                && host_ok(host)
+                && !user.starts_with('-')
+                && user
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        });
+    if !jump_ok {
+        return Err(
+            "ProxyJump must be [user@]host[:port], comma-separated for several hops".into(),
+        );
     }
     if !["", "yes", "no"].contains(&h.forward_agent.as_str()) {
         return Err("ForwardAgent must be yes or no".into());
@@ -477,6 +514,34 @@ mod tests {
                 ..base.clone()
             },
             Host {
+                host_name: "-oProxyCommand=calc".into(),
+                ..base.clone()
+            },
+            Host {
+                host_name: "h;touch x".into(),
+                ..base.clone()
+            },
+            Host {
+                user: "-l".into(),
+                ..base.clone()
+            },
+            Host {
+                user: "u$(id)".into(),
+                ..base.clone()
+            },
+            Host {
+                proxy_jump: "-oProxyCommand=calc".into(),
+                ..base.clone()
+            },
+            Host {
+                proxy_jump: "ok,-evil".into(),
+                ..base.clone()
+            },
+            Host {
+                proxy_jump: "u`x`@host".into(),
+                ..base.clone()
+            },
+            Host {
                 port: "99999".into(),
                 ..base.clone()
             },
@@ -541,6 +606,34 @@ mod tests {
             assert!(save(&p, Some("db"), &bad).is_err(), "{bad:?}");
         }
         assert!(is_safe_alias("web-1.eu_2") && !is_safe_alias("-o") && !is_safe_alias("a;b"));
+    }
+
+    #[test]
+    fn accepts_real_world_values() {
+        let p = tmp("good", "");
+        for (i, (host_name, user, jump)) in [
+            ("203.0.113.24", "root", ""),
+            ("server-1.example.com", "deploy.bot", "bastion"),
+            (
+                "[2001:db8::1]",
+                "ops",
+                "jump@bastion.example.com:2222,inner",
+            ),
+            ("fe80::1%eth0", "my_user", "ssh://ops@203.0.113.9:22"),
+            ("%h.internal", "CORP\\alice", "none"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let h = Host {
+                alias: format!("h{i}"),
+                host_name: host_name.into(),
+                user: user.into(),
+                proxy_jump: jump.into(),
+                ..Default::default()
+            };
+            save(&p, None, &h).unwrap_or_else(|e| panic!("{host_name}/{user}/{jump}: {e}"));
+        }
     }
 
     #[test]
