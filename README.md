@@ -70,6 +70,10 @@ cargo test
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Security
+
+Please report vulnerabilities privately (see [SECURITY.md](SECURITY.md)). Threat model and review reports are in [docs/security](docs/security/).
+
 ## License
 
 [MIT](LICENSE). Bundled xterm.js is MIT ([ui/vendor/LICENSE-xterm](ui/vendor/LICENSE-xterm)).

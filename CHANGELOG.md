@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Security
+
+See [docs/security/2026-11-30-security-review.md](docs/security/2026-11-30-security-review.md).
+
+- HD-01 (High): agent file transfers are confined to the agent folder.
+- HD-02: server OSC 8 hyperlinks use the http(s)-only Ctrl+click handler.
+- HD-03: unsafe server file names (Windows drive-relative names, `:` streams) are refused on download.
+- HD-04: HostName/User/ProxyJump refuse a leading `-` and shell metacharacters.
+- HD-05/06: strict key-name check, CI actions pinned to SHAs, `cargo audit` in CI.
+
 ### Added
 
 - Host sidebar backed by `~/.ssh/config`, with a filter, and add, edit and delete. The file is backed up to `config.bak` before each write.
