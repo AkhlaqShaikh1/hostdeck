@@ -1,0 +1,20 @@
+[package]
+name = "hostdeck"
+version = "0.1.0"
+description = "Desktop SSH host manager backed by ~/.ssh/config"
+license = "MIT"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+portable-pty = "0.9"
+
+[profile.release]
+strip = true
+lto = true

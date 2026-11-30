@@ -1,0 +1,19 @@
+# Changelog
+
+All notable changes to this project are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- Host sidebar backed by `~/.ssh/config`, with a filter, and add, edit and delete. The file is backed up to `config.bak` before each write.
+- SSH terminal tabs that run the system `ssh` in a PTY, rendered with xterm.js 5.5.0.
+- Ctrl+Shift+C / Ctrl+Shift+V copy and paste.
+- Command palette (Ctrl+Shift+P) with fuzzy host search and actions.
+- Favorites and recent hosts, a per-host context menu (copy ssh command, duplicate, edit, delete) and a welcome screen with quick-connect tiles.
+- Find in terminal (Ctrl+Shift+F), zoom (Ctrl +/-/0), tab switching (Ctrl+Tab, Ctrl+Shift+1..9) and a collapsible sidebar.
+- Session status dots, a status bar (host, size, uptime), and a reconnect prompt that shows ssh's exit code.
+- Settings: four terminal themes, font size, cursor style and blink, copy on select, right-click paste.
+- Host form with live config preview and inline validation.
+- Geist and JetBrains Mono fonts and Phosphor icons, all vendored.

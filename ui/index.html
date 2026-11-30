@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hostdeck</title>
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar" aria-label="Hosts">
+      <div class="side-head">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"><svg class="i"><use href="icons.svg#terminal-window"/></svg></span>
+          <span class="brand-name">Hostdeck</span>
+        </div>
+        <button class="icon-btn" id="collapse" aria-label="Hide sidebar (Ctrl+Shift+B)" title="Hide sidebar  Ctrl+Shift+B">
+          <svg class="i"><use href="icons.svg#sidebar-simple"/></svg>
+        </button>
+      </div>
+
+      <button id="search-trigger" class="search-trigger" aria-label="Search hosts and actions (Ctrl+Shift+P)">
+        <svg class="i"><use href="icons.svg#magnifying-glass"/></svg>
+        <span>Search or run…</span>
+        <kbd>Ctrl Shift P</kbd>
+      </button>
+
+      <div class="side-scroll">
+        <section class="host-group" id="group-fav" hidden>
+          <h2>Favorites</h2>
+          <ul class="host-list" id="list-fav"></ul>
+        </section>
+        <section class="host-group" id="group-recent" hidden>
+          <h2>Recent</h2>
+          <ul class="host-list" id="list-recent"></ul>
+        </section>
+        <section class="host-group">
+          <h2>All hosts <span class="count" id="host-count"></span></h2>
+          <ul class="host-list" id="list-all">
+            <li class="skeleton" aria-hidden="true"></li>
+            <li class="skeleton" aria-hidden="true"></li>
+            <li class="skeleton" aria-hidden="true"></li>
+          </ul>
+          <div class="side-empty" id="side-empty" hidden>
+            <p>No hosts yet.</p>
+            <p class="muted">Hosts are read from <code>~/.ssh/config</code>.</p>
+          </div>
+        </section>
+      </div>
+
+      <div class="side-foot">
+        <button class="btn btn-primary" id="add"><svg class="i"><use href="icons.svg#plus"/></svg>New host</button>
+        <button class="icon-btn" id="open-settings" aria-label="Settings (Ctrl+,)" title="Settings  Ctrl+,">
+          <svg class="i"><use href="icons.svg#gear-six"/></svg>
+        </button>
+      </div>
+    </aside>
+
+    <main id="main">
+      <div id="tabbar">
+        <button class="icon-btn" id="expand" aria-label="Show sidebar (Ctrl+Shift+B)" hidden>
+          <svg class="i"><use href="icons.svg#sidebar-simple"/></svg>
+        </button>
+        <nav id="tabs" role="tablist" aria-label="Sessions"></nav>
+        <button class="icon-btn" id="new-tab" aria-label="New connection (Ctrl+Shift+T)" title="New connection  Ctrl+Shift+T">
+          <svg class="i"><use href="icons.svg#plus"/></svg>
+        </button>
+      </div>
+
+      <div id="stage">
+        <section id="welcome">
+          <div class="welcome-main">
+            <p class="eyebrow">Hostdeck</p>
+            <h1>Pick a host to open a shell.</h1>
+            <p class="lede">Everything here comes from <code>~/.ssh/config</code>, so <code>ssh &lt;alias&gt;</code> keeps working in any terminal.</p>
+            <div class="quick-grid" id="quick-grid"></div>
+          </div>
+          <aside class="welcome-keys" aria-label="Keyboard shortcuts">
+            <h2><svg class="i"><use href="icons.svg#keyboard"/></svg>Shortcuts</h2>
+            <dl>
+              <div><dt>Search hosts &amp; actions</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd></dd></div>
+              <div><dt>New connection</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd></dd></div>
+              <div><dt>Close tab</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>W</kbd></dd></div>
+              <div><dt>Next / previous tab</dt><dd><kbd>Ctrl</kbd><kbd>Tab</kbd></dd></div>
+              <div><dt>Find in terminal</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F</kbd></dd></div>
+              <div><dt>Copy / paste</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> <kbd>V</kbd></dd></div>
+              <div><dt>Zoom terminal</dt><dd><kbd>Ctrl</kbd><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></dd></div>
+              <div><dt>Reconnect</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd></dd></div>
+            </dl>
+          </aside>
+        </section>
+        <div id="terms"></div>
+
+        <div id="findbar" role="search" hidden>
+          <svg class="i"><use href="icons.svg#magnifying-glass"/></svg>
+          <input id="find-input" type="text" placeholder="Find in terminal" aria-label="Find in terminal" autocomplete="off" spellcheck="false">
+          <span id="find-count" class="muted"></span>
+          <button class="icon-btn sm" id="find-prev" aria-label="Previous match">↑</button>
+          <button class="icon-btn sm" id="find-next" aria-label="Next match">↓</button>
+          <button class="icon-btn sm" id="find-close" aria-label="Close find"><svg class="i"><use href="icons.svg#x"/></svg></button>
+        </div>
+      </div>
+
+      <footer id="statusbar">
+        <span id="sb-host" class="sb-item"><span class="dot"></span><span id="sb-host-text">No session</span></span>
+        <span class="sb-sep"></span>
+        <span id="sb-size" class="sb-item mono"></span>
+        <span id="sb-time" class="sb-item mono"></span>
+        <span class="sb-flex"></span>
+        <span class="sb-item muted"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd> commands</span>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Command palette -->
+  <dialog id="palette" class="sheet" aria-label="Command palette">
+    <div class="palette-input">
+      <svg class="i"><use href="icons.svg#magnifying-glass"/></svg>
+      <input id="palette-input" type="text" placeholder="Connect to host or run a command" autocomplete="off" spellcheck="false" role="combobox" aria-controls="palette-list" aria-expanded="true">
+      <kbd>Esc</kbd>
+    </div>
+    <ul id="palette-list" role="listbox"></ul>
+    <p id="palette-empty" class="muted" hidden>No matches.</p>
+  </dialog>
+
+  <!-- Host form -->
+  <dialog id="form-dialog" class="sheet" aria-labelledby="form-title">
+    <form id="form" novalidate>
+      <header class="sheet-head">
+        <h2 id="form-title">New host</h2>
+        <p class="muted" id="form-sub">Saved as a <code>Host</code> block in <code>~/.ssh/config</code>.</p>
+      </header>
+      <div class="field-grid">
+        <div class="field span-2">
+          <label for="f-alias">Alias</label>
+          <input id="f-alias" name="alias" required autocomplete="off" spellcheck="false" placeholder="web-eu-1">
+          <small class="help">What you type after <code>ssh</code>. One word.</small>
+          <small class="err" data-for="alias"></small>
+        </div>
+        <div class="field span-2">
+          <label for="f-host">HostName</label>
+          <input id="f-host" name="hostName" required autocomplete="off" spellcheck="false" placeholder="203.0.113.24 or server.example.com">
+          <small class="err" data-for="hostName"></small>
+        </div>
+        <div class="field">
+          <label for="f-user">User</label>
+          <input id="f-user" name="user" autocomplete="off" spellcheck="false" placeholder="root">
+        </div>
+        <div class="field">
+          <label for="f-port">Port</label>
+          <input id="f-port" name="port" inputmode="numeric" autocomplete="off" placeholder="22">
+          <small class="err" data-for="port"></small>
+        </div>
+        <div class="field span-2">
+          <label for="f-key">IdentityFile</label>
+          <input id="f-key" name="identityFile" autocomplete="off" spellcheck="false" placeholder="~/.ssh/id_ed25519">
+          <small class="help">Optional. Leave empty to use your agent or default keys.</small>
+        </div>
+      </div>
+      <div class="preview" aria-label="Config preview"><pre id="form-preview"></pre></div>
+      <p id="form-error" class="form-error" role="alert"></p>
+      <footer class="sheet-foot">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn btn-primary" id="save">Save host</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Confirm -->
+  <dialog id="confirm" class="sheet narrow" aria-labelledby="confirm-title">
+    <header class="sheet-head">
+      <h2 id="confirm-title"></h2>
+      <p class="muted" id="confirm-body"></p>
+    </header>
+    <footer class="sheet-foot">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="button" class="btn btn-danger" id="confirm-ok">Delete</button>
+    </footer>
+  </dialog>
+
+  <!-- Settings -->
+  <dialog id="settings" class="sheet" aria-labelledby="settings-title">
+    <header class="sheet-head">
+      <h2 id="settings-title">Settings</h2>
+      <p class="muted">Stored on this device.</p>
+    </header>
+    <div class="settings-body">
+      <div class="setting">
+        <div><label for="s-theme">Terminal theme</label></div>
+        <div class="theme-row" id="s-theme" role="radiogroup" aria-label="Terminal theme"></div>
+      </div>
+      <div class="setting">
+        <div><label for="s-font">Font size</label><small class="help" id="s-font-val"></small></div>
+        <input type="range" id="s-font" min="10" max="24" step="1">
+      </div>
+      <div class="setting">
+        <div><label for="s-cursor">Cursor</label></div>
+        <div class="seg" id="s-cursor" role="radiogroup" aria-label="Cursor style">
+          <button type="button" role="radio" data-v="block">Block</button>
+          <button type="button" role="radio" data-v="bar">Bar</button>
+          <button type="button" role="radio" data-v="underline">Underline</button>
+        </div>
+      </div>
+      <label class="setting toggle"><span>Blinking cursor</span><input type="checkbox" id="s-blink" role="switch"></label>
+      <label class="setting toggle"><span>Copy on select</span><input type="checkbox" id="s-copysel" role="switch"></label>
+      <label class="setting toggle"><span>Right-click pastes</span><input type="checkbox" id="s-rclick" role="switch"></label>
+    </div>
+    <footer class="sheet-foot">
+      <button type="button" class="btn btn-primary" data-close>Done</button>
+    </footer>
+  </dialog>
+
+  <div id="menu" class="menu" role="menu" hidden></div>
+  <div id="toasts" aria-live="polite"></div>
+
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
+  <script src="vendor/addon-search.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
