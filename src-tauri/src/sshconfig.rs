@@ -13,9 +13,25 @@ pub struct Host {
     pub user: String,
     pub port: String,
     pub identity_file: String,
+    pub proxy_jump: String,
+    pub forward_agent: String,
+    pub server_alive_interval: String,
+    pub local_forwards: Vec<String>,
+    pub remote_forwards: Vec<String>,
+    /// Stored as a `# hostdeck: group=<name>` comment inside the block; ssh ignores it.
+    pub group: String,
 }
 
-const FIELDS: [&str; 4] = ["HostName", "User", "Port", "IdentityFile"];
+const FIELDS: [&str; 7] = [
+    "HostName",
+    "User",
+    "Port",
+    "IdentityFile",
+    "ProxyJump",
+    "ForwardAgent",
+    "ServerAliveInterval",
+];
+const GROUP_TAG: &str = "# hostdeck: group=";
 
 impl Host {
     fn field(&self, key: &str) -> &str {
@@ -23,7 +39,11 @@ impl Host {
             "HostName" => &self.host_name,
             "User" => &self.user,
             "Port" => &self.port,
-            _ => &self.identity_file,
+            "IdentityFile" => &self.identity_file,
+            "ProxyJump" => &self.proxy_jump,
+            "ForwardAgent" => &self.forward_agent,
+            "ServerAliveInterval" => &self.server_alive_interval,
+            _ => unreachable!("unknown field {key}"),
         }
     }
     fn field_mut(&mut self, key: &str) -> &mut String {
@@ -31,15 +51,42 @@ impl Host {
             "HostName" => &mut self.host_name,
             "User" => &mut self.user,
             "Port" => &mut self.port,
-            _ => &mut self.identity_file,
+            "IdentityFile" => &mut self.identity_file,
+            "ProxyJump" => &mut self.proxy_jump,
+            "ForwardAgent" => &mut self.forward_agent,
+            "ServerAliveInterval" => &mut self.server_alive_interval,
+            _ => unreachable!("unknown field {key}"),
+        }
+    }
+    fn multi_mut(&mut self, key: &str) -> Option<&mut Vec<String>> {
+        match key.to_ascii_lowercase().as_str() {
+            "localforward" => Some(&mut self.local_forwards),
+            "remoteforward" => Some(&mut self.remote_forwards),
+            _ => None,
         }
     }
 }
 
+pub fn home() -> PathBuf {
+    PathBuf::from(
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default(),
+    )
+}
+
+pub fn ssh_dir() -> PathBuf {
+    home().join(".ssh")
+}
+
 pub fn path() -> PathBuf {
-    let home =
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
-    PathBuf::from(home).join(".ssh").join("config")
+    ssh_dir().join("config")
+}
+
+/// Aliases used outside the config (e.g. on a command line) must be this conservative.
+pub fn is_safe_alias(a: &str) -> bool {
+    !a.is_empty()
+        && !a.starts_with('-')
+        && a.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
 struct Block {
@@ -112,15 +159,69 @@ fn host_of(b: &Block) -> Option<Host> {
         alias: alias_of(b)?.to_string(),
         ..Default::default()
     };
-    for (k, v) in b.lines.iter().filter_map(|l| key_val(l)) {
+    for line in &b.lines {
+        if let Some(g) = line.trim().strip_prefix(GROUP_TAG) {
+            h.group = g.trim().to_string();
+            continue;
+        }
+        let Some((k, v)) = key_val(line) else {
+            continue;
+        };
         if let Some(f) = FIELDS.iter().find(|f| f.eq_ignore_ascii_case(k)) {
             let slot = h.field_mut(f);
             if slot.is_empty() {
                 *slot = unquote(v).to_string(); // first value wins, like ssh
             }
+        } else if let Some(list) = h.multi_mut(k) {
+            list.push(v.split_whitespace().collect::<Vec<_>>().join(" "));
         }
     }
     Some(h)
+}
+
+/// Replace every `key` line with one line per value (forwards can repeat).
+fn set_multi(lines: &mut Vec<String>, key: &str, vals: &[String]) {
+    let first = lines
+        .iter()
+        .position(|l| key_val(l).is_some_and(|(k, _)| k.eq_ignore_ascii_case(key)));
+    lines.retain(|l| !key_val(l).is_some_and(|(k, _)| k.eq_ignore_ascii_case(key)));
+    let at = first.unwrap_or_else(|| {
+        lines
+            .iter()
+            .rposition(|l| !l.trim().is_empty())
+            .map_or(0, |i| i + 1)
+    });
+    for (i, v) in vals.iter().enumerate() {
+        lines.insert(at + i, format!("    {key} {v}"));
+    }
+}
+
+fn set_group(lines: &mut Vec<String>, group: &str) {
+    lines.retain(|l| !l.trim().starts_with(GROUP_TAG));
+    if !group.is_empty() {
+        lines.insert(0, format!("    {GROUP_TAG}{group}"));
+    }
+}
+
+fn apply(lines: &mut Vec<String>, h: &Host) {
+    set_group(lines, &h.group);
+    for f in FIELDS {
+        set_field(lines, f, h.field(f));
+    }
+    set_multi(lines, "LocalForward", &h.local_forwards);
+    set_multi(lines, "RemoteForward", &h.remote_forwards);
+}
+
+/// `[bind:]port host:port` as used by LocalForward/RemoteForward.
+pub fn valid_forward(spec: &str) -> bool {
+    let parts: Vec<&str> = spec.split_whitespace().collect();
+    let ok_part = |p: &str| {
+        let port = p.rsplit(':').next().unwrap_or("");
+        port.parse::<u16>().is_ok_and(|n| n > 0)
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-:[]*".contains(c))
+    };
+    parts.len() == 2 && ok_part(parts[0]) && parts[1].contains(':') && ok_part(parts[1])
 }
 
 fn set_field(lines: &mut Vec<String>, key: &str, val: &str) {
@@ -172,6 +273,28 @@ fn validate(h: &Host) -> Result<(), String> {
     if !h.port.is_empty() && h.port.parse::<u16>().map_or(true, |p| p == 0) {
         return Err("Port must be 1-65535".into());
     }
+    if h.proxy_jump.contains(char::is_whitespace) {
+        return Err("ProxyJump must not contain spaces (use commas for multiple hops)".into());
+    }
+    if !["", "yes", "no"].contains(&h.forward_agent.as_str()) {
+        return Err("ForwardAgent must be yes or no".into());
+    }
+    if !h.server_alive_interval.is_empty() && h.server_alive_interval.parse::<u32>().is_err() {
+        return Err("ServerAliveInterval must be a number of seconds".into());
+    }
+    if let Some(bad) = h
+        .local_forwards
+        .iter()
+        .chain(&h.remote_forwards)
+        .find(|f| !valid_forward(f))
+    {
+        return Err(format!(
+            "Invalid forward '{bad}'. Use: [bind:]port host:port"
+        ));
+    }
+    if h.group.contains(['\r', '\n', '"']) {
+        return Err("Group must not contain newlines or quotes".into());
+    }
     Ok(())
 }
 
@@ -202,6 +325,14 @@ pub fn save(path: &Path, original: Option<&str>, host: &Host) -> Result<(), Stri
     for f in FIELDS {
         *host.field_mut(f) = host.field(f).trim().to_string();
     }
+    host.group = host.group.trim().to_string();
+    for list in [&mut host.local_forwards, &mut host.remote_forwards] {
+        *list = list
+            .iter()
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
     validate(&host)?;
     let mut blocks = parse(&read(path).map_err(|e| e.to_string())?);
     if original != Some(host.alias.as_str())
@@ -218,9 +349,7 @@ pub fn save(path: &Path, original: Option<&str>, host: &Host) -> Result<(), Stri
             if orig != host.alias {
                 b.header = Some(format!("Host {}", host.alias));
             }
-            for f in FIELDS {
-                set_field(&mut b.lines, f, host.field(f));
-            }
+            apply(&mut b.lines, &host);
         }
         None => {
             let last = blocks.last_mut().unwrap();
@@ -232,9 +361,7 @@ pub fn save(path: &Path, original: Option<&str>, host: &Host) -> Result<(), Stri
                 last.lines.push(String::new()); // blank line between blocks
             }
             let mut lines = vec![];
-            for f in FIELDS {
-                set_field(&mut lines, f, host.field(f));
-            }
+            apply(&mut lines, &host);
             blocks.push(Block {
                 header: Some(format!("Host {}", host.alias)),
                 lines,
@@ -361,6 +488,59 @@ mod tests {
             assert!(save(&p, None, &bad).is_err(), "{bad:?}");
         }
         assert_eq!(fs::read_to_string(&p).unwrap(), SAMPLE);
+    }
+
+    #[test]
+    fn group_jump_and_forwards() {
+        let p = tmp(
+            "extra",
+            "Host db\n    HostName 10.0.0.5\n    LocalForward 5432 localhost:5432\n    Compression yes\n    LocalForward 6379 localhost:6379\n",
+        );
+        let mut h = list(&p).unwrap()[0].clone();
+        assert_eq!(
+            h.local_forwards,
+            ["5432 localhost:5432", "6379 localhost:6379"]
+        );
+        h.group = "Prod EU".into();
+        h.proxy_jump = "bastion".into();
+        h.forward_agent = "yes".into();
+        h.local_forwards = vec!["127.0.0.1:15432  localhost:5432".into()];
+        h.remote_forwards = vec!["9000 localhost:3000".into()];
+        save(&p, Some("db"), &h).unwrap();
+        let text = fs::read_to_string(&p).unwrap();
+        assert_eq!(
+            text,
+            "Host db\n    # hostdeck: group=Prod EU\n    HostName 10.0.0.5\n    LocalForward 127.0.0.1:15432 localhost:5432\n    Compression yes\n    ProxyJump bastion\n    ForwardAgent yes\n    RemoteForward 9000 localhost:3000\n"
+        );
+        let back = &list(&p).unwrap()[0];
+        assert_eq!(back.group, "Prod EU");
+        assert_eq!(back.local_forwards, ["127.0.0.1:15432 localhost:5432"]);
+
+        for bad in [
+            Host {
+                local_forwards: vec!["5432".into()],
+                ..h.clone()
+            },
+            Host {
+                local_forwards: vec!["5432 localhost:5432; rm".into()],
+                ..h.clone()
+            },
+            Host {
+                proxy_jump: "a b".into(),
+                ..h.clone()
+            },
+            Host {
+                forward_agent: "maybe".into(),
+                ..h.clone()
+            },
+            Host {
+                group: "x\nProxyCommand y".into(),
+                ..h.clone()
+            },
+        ] {
+            assert!(save(&p, Some("db"), &bad).is_err(), "{bad:?}");
+        }
+        assert!(is_safe_alias("web-1.eu_2") && !is_safe_alias("-o") && !is_safe_alias("a;b"));
     }
 
     #[test]

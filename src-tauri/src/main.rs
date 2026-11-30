@@ -2,8 +2,11 @@
 
 mod pty;
 mod sshconfig;
+mod state;
+mod tools;
 
 use sshconfig::Host;
+use tauri::{AppHandle, Manager};
 
 #[tauri::command]
 fn list_hosts() -> Result<Vec<Host>, String> {
@@ -20,18 +23,51 @@ fn delete_host(alias: String) -> Result<(), String> {
     sshconfig::delete(&sshconfig::path(), &alias)
 }
 
+/// Folders the UI may reveal in the file manager.
+#[tauri::command]
+fn paths(app: AppHandle) -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!({
+        "sshDir": sshconfig::ssh_dir(),
+        "sshConfig": sshconfig::path(),
+        "logs": pty::logs_dir(&app)?,
+        "state": state::state_path(&app)?,
+    }))
+}
+
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .manage(pty::Sessions::default())
+        .manage(tools::Tunnels::default())
         .invoke_handler(tauri::generate_handler![
             list_hosts,
             save_host,
             delete_host,
+            paths,
             pty::open_session,
+            pty::open_local,
+            pty::keygen_session,
+            pty::copy_id_session,
             pty::write_session,
             pty::resize_session,
-            pty::close_session
+            pty::close_session,
+            pty::start_log,
+            pty::stop_log,
+            state::load_state,
+            state::save_state,
+            tools::list_keys,
+            tools::read_public_key,
+            tools::list_known_hosts,
+            tools::remove_known_host,
+            tools::import_putty,
+            tools::start_tunnel,
+            tools::stop_tunnel,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Hostdeck");
+        .build(tauri::generate_context!())
+        .expect("error while building Hostdeck")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<tools::Tunnels>().stop_all();
+            }
+        });
 }
