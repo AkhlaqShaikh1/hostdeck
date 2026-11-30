@@ -348,6 +348,25 @@
       <label class="setting toggle"><span>Copy on select</span><input type="checkbox" id="s-copysel" role="switch"></label>
       <label class="setting toggle"><span>Right-click pastes</span><input type="checkbox" id="s-rclick" role="switch"></label>
       <label class="setting toggle"><span>Reconnect dropped sessions automatically<small class="help">Retries up to 5 times when ssh exits with code 255.</small></span><input type="checkbox" id="s-reconnect" role="switch"></label>
+
+      <div class="settings-section">
+        <h3><svg class="i"><use href="icons.svg#cloud-arrow-up"/></svg>Sync between devices</h3>
+        <p class="help">Snippets, tunnels, favorites and settings go into one encrypted file in a folder you choose, for example a cloud-drive or Git folder. Hosts sync if you sync <code>~/.ssh/config</code> itself.</p>
+        <div class="sync-row">
+          <code id="sync-folder" class="sync-folder">No folder chosen</code>
+          <button type="button" class="btn sm" id="sync-choose">Choose folder…</button>
+        </div>
+        <form class="sync-row" id="sync-unlock-form" autocomplete="off">
+          <input type="password" id="sync-pass" placeholder="Passphrase (8+ characters)" aria-label="Sync passphrase" autocomplete="off">
+          <button type="submit" class="btn sm" id="sync-unlock">Unlock</button>
+        </form>
+        <div class="sync-row" id="sync-actions" hidden>
+          <span class="sync-status" id="sync-status"></span>
+          <button type="button" class="btn sm" id="sync-pull">Pull</button>
+          <button type="button" class="btn sm btn-primary" id="sync-push">Push</button>
+        </div>
+        <label class="setting toggle"><span>Sync automatically while unlocked<small class="help">Pushes after every change. The passphrase is kept in memory only, so you unlock once per launch.</small></span><input type="checkbox" id="s-autosync" role="switch"></label>
+      </div>
     </div>
     <footer class="sheet-foot">
       <button type="button" class="btn btn-primary" data-close>Done</button>

@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "hostdeck"
 version = "0.1.0"
 description = "Desktop SSH host manager backed by ~/.ssh/config"

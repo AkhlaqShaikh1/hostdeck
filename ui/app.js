@@ -188,19 +188,25 @@ const THEMES = {
 const DEFAULTS = {
   settings: { theme: 'midnight', fontSize: 14, cursorStyle: 'block', cursorBlink: true, copyOnSelect: false, rightClickPaste: true, autoReconnect: true },
   fav: [], recent: {}, snippets: [], tunnels: [], collapsedGroups: [], sidebarCollapsed: false, view: 'hosts',
+  sync: { folder: '', auto: true, syncedAt: 0 },
 };
 let S = structuredClone(DEFAULTS);
 let saveTimer = null;
-function persist() {
+// `synced` = this change belongs in the sync bundle (not just view state like the open sidebar tab).
+function persist(synced = true) {
+  if (synced) S.updatedAt = Date.now();
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => invoke('save_state', { state: S }).catch((e) => toast(`Could not save settings: ${e}`, 'error')), 250);
+  saveTimer = setTimeout(() => {
+    invoke('save_state', { state: S }).catch((e) => toast(`Could not save settings: ${e}`, 'error'));
+    if (synced) autoPush();
+  }, 250);
 }
 
 async function loadState() {
   let loaded = {};
   try { loaded = await invoke('load_state'); } catch (e) { toast(String(e), 'error'); }
   if (!Object.keys(loaded).length) loaded = migrateLocalStorage();
-  S = { ...structuredClone(DEFAULTS), ...loaded, settings: { ...DEFAULTS.settings, ...loaded.settings } };
+  S = { ...structuredClone(DEFAULTS), ...loaded, settings: { ...DEFAULTS.settings, ...loaded.settings }, sync: { ...DEFAULTS.sync, ...loaded.sync } };
 }
 
 // One-time import of prefs from the first version, which used localStorage.
@@ -229,7 +235,7 @@ async function loadHosts() {
   hostsLoaded = true;
   S.fav = S.fav.filter(findHost);
   for (const a of Object.keys(S.recent)) if (!findHost(a)) delete S.recent[a];
-  persist();
+  persist(false);
   renderHosts();
 }
 
@@ -266,6 +272,7 @@ function hostMenu(x, anchor, li) {
   openMenu(anchor, [
     { icon: 'plugs-connected', label: 'Connect', run: () => connect(x.alias) },
     active && { icon: 'columns', label: 'Connect in split', run: () => split('row', { kind: 'ssh', alias: x.alias }) },
+    { icon: 'folder-open', label: 'Browse files', run: () => openFiles(x.alias) },
     { icon: 'copy', label: 'Copy ssh command', run: () => copyText(`ssh ${x.alias}`, 'Copied ssh command') },
     { icon: 'key', label: 'Install a public key…', run: () => installKeyFlow(x.alias) },
     '-',
@@ -460,7 +467,7 @@ function addPane(ws, spec) {
     if (term.hasSelection()) { navigator.clipboard.writeText(term.getSelection()); term.clearSelection(); } else pasteInto(pane);
   });
 
-  if (pane.kind === 'ssh') { S.recent[pane.alias] = Date.now(); persist(); }
+  if (pane.kind === 'ssh') { S.recent[pane.alias] = Date.now(); persist(false); }
   focusPane(pane);
   start(pane);
   renderHosts();
@@ -517,6 +524,7 @@ function openTool(title, cmd, args) {
 function split(dir, spec) {
   const ws = active;
   if (!ws) return;
+  if (ws.kind === 'files') return toast('Split works in terminal tabs', 'error');
   const from = focusedPane();
   spec ??= from?.kind === 'ssh' ? { kind: 'ssh', alias: from.alias } : { kind: 'local' };
   if (ws.panes.length === 1) ws.dir = dir;
@@ -638,7 +646,7 @@ function disposePane(p) {
 }
 
 function closePane(pane = focusedPane()) {
-  if (!pane) return;
+  if (!pane) return active?.kind === 'files' && closeWorkspace(active);
   const ws = pane.ws;
   if (ws.panes.length === 1) return closeWorkspace(ws);
   const i = ws.panes.indexOf(pane);
@@ -651,6 +659,7 @@ function closePane(pane = focusedPane()) {
 
 function closeWorkspace(ws = active) {
   if (!ws) return;
+  ws.onClose?.();
   ws.panes.forEach(disposePane);
   const i = tabs.indexOf(ws);
   tabs.splice(i, 1);
@@ -760,6 +769,13 @@ function updateStatus() {
   $('#sb-tunnels span').textContent = `${running} tunnel${running === 1 ? '' : 's'}`;
   $('#sb-rec').hidden = !p?.log;
   $('#sb-bcast').hidden = !active?.broadcast;
+  if (!p && active?.kind === 'files') {
+    label.textContent = `Files  ·  ${active.alias}`;
+    dot.className = active.dot.className;
+    $('#sb-size').textContent = '';
+    $('#sb-time').textContent = '';
+    return;
+  }
   if (!p) {
     label.textContent = hosts.length ? `${hosts.length} host${hosts.length === 1 ? '' : 's'}` : 'No session';
     dot.className = 'dot';
@@ -1256,6 +1272,332 @@ $('#import-ok').addEventListener('click', async () => {
   loadHosts();
 });
 
+// ================= files (SFTP two-pane browser) =================
+const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
+const fmtTime = (s) => {
+  if (!s) return '';
+  const d = new Date(s * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+const rjoin = (dir, name) => `${dir.replace(/\/+$/, '')}/${name}`;
+const rparent = (dir) => dir.replace(/\/+$/, '').replace(/\/[^/]*$/, '') || '/';
+
+listen('sftp-progress', ({ payload: { transfer, done, total } }) => {
+  const row = document.getElementById(`tx-${transfer}`);
+  if (!row) return;
+  row.querySelector('progress').max = total || 1;
+  row.querySelector('progress').value = done;
+  row.querySelector('.tx-num').textContent = `${fmtSize(done)} / ${fmtSize(total)}`;
+});
+
+function openFiles(alias) {
+  if (!findHost(alias)) return toast(`Unknown host ${alias}`, 'error');
+  const ws = newWorkspace();
+  ws.kind = 'files';
+  ws.alias = alias;
+  ws.custom = true;
+  ws.title = `Files · ${alias}`;
+  ws.label.textContent = ws.title;
+  ws.dot.className = 'dot connecting';
+  ws.el.classList.add('files-ws');
+  const fs = ws.files = { id: null, local: { path: '', entries: [] }, remote: { path: '', entries: [] } };
+  const panel = (side, title) => {
+    const p = fs[side];
+    p.pathInput = h('input', { class: 'fp-path', 'aria-label': `${title} path`, spellcheck: 'false', onkeydown: (e) => { if (e.key === 'Enter') navigate(ws, side, p.pathInput.value.trim()); } });
+    p.list = h('div', { class: 'fp-list', role: 'grid', 'aria-label': `${title} files`, tabindex: '0' });
+    p.list.addEventListener('dragover', (e) => { if (fs.dragging && fs.dragging.side !== side) { e.preventDefault(); p.el.classList.add('drop'); } });
+    p.list.addEventListener('dragleave', () => p.el.classList.remove('drop'));
+    p.list.addEventListener('drop', (e) => {
+      e.preventDefault();
+      p.el.classList.remove('drop');
+      const d = fs.dragging;
+      if (d && d.side !== side) transfer(ws, d.side, d.entry);
+    });
+    p.list.addEventListener('contextmenu', (e) => {
+      if (e.target.closest('.fp-row')) return;
+      e.preventDefault();
+      openMenu({ x: e.clientX, y: e.clientY }, [
+        { icon: 'folder', label: 'New folder', run: () => mkdir(ws, side) },
+        { icon: 'arrow-clockwise', label: 'Refresh', run: () => navigate(ws, side, p.path) },
+      ]);
+    });
+    p.el = h('section', { class: `fp ${side}` },
+      h('header', { class: 'fp-head' },
+        h('span', { class: 'fp-title' }, icon(side === 'local' ? 'hard-drives' : 'cloud-arrow-up'), title),
+        h('button', { class: 'icon-btn sm', title: 'Up one folder', 'aria-label': 'Up one folder', onclick: () => up(ws, side) }, icon('arrow-up')),
+        p.pathInput,
+        h('button', { class: 'icon-btn sm', title: 'New folder', 'aria-label': 'New folder', onclick: () => mkdir(ws, side) }, icon('folder')),
+        h('button', { class: 'icon-btn sm', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => navigate(ws, side, p.path) }, icon('arrow-clockwise'))),
+      h('div', { class: 'fp-cols' }, h('span', {}, 'Name'), h('span', {}, 'Size'), h('span', {}, 'Modified')),
+      p.list);
+    return p.el;
+  };
+  fs.tx = h('div', { class: 'fp-tx', 'aria-live': 'polite' });
+  ws.el.append(panel('local', 'This computer'), panel('remote', alias), fs.tx);
+  ws.onClose = () => fs.id != null && invoke('sftp_close', { id: fs.id });
+  activate(ws);
+  fs.remote.list.replaceChildren(...[0, 1, 2, 3].map(() => h('div', { class: 'skeleton row' })));
+
+  (async () => {
+    try {
+      navigate(ws, 'local', await invoke('local_home'));
+      const [id, home] = await invoke('sftp_open', { alias });
+      fs.id = id;
+      ws.dot.className = 'dot live';
+      updateStatus();
+      navigate(ws, 'remote', home);
+      S.recent[alias] = Date.now();
+      persist(false);
+    } catch (e) {
+      ws.dot.className = 'dot dead';
+      updateStatus();
+      fs.remote.list.replaceChildren(h('div', { class: 'fp-error' }, icon('warning-circle'), h('p', {}, String(e)),
+        h('button', { class: 'btn sm', onclick: () => { closeWorkspace(ws); openFiles(alias); } }, 'Try again')));
+    }
+  })();
+  return ws;
+}
+
+async function navigate(ws, side, path) {
+  const fs = ws.files;
+  const p = fs[side];
+  try {
+    const entries = side === 'local' ? await invoke('local_list', { path }) : await invoke('sftp_list', { id: fs.id, path });
+    p.path = path;
+    p.entries = entries;
+    p.pathInput.value = path;
+    renderPanel(ws, side);
+  } catch (e) {
+    p.pathInput.value = p.path;
+    toast(String(e), 'error');
+  }
+}
+
+async function up(ws, side) {
+  const p = ws.files[side];
+  const parent = side === 'local' ? await invoke('local_parent', { path: p.path }) : rparent(p.path);
+  if (parent && parent !== p.path) navigate(ws, side, parent);
+}
+
+function renderPanel(ws, side) {
+  const p = ws.files[side];
+  if (!p.entries.length) return p.list.replaceChildren(h('div', { class: 'fp-empty' }, 'Empty folder'));
+  p.list.replaceChildren(...p.entries.map((e) => {
+    const row = h('div', {
+      class: `fp-row${e.dir ? ' dir' : ''}`, role: 'row', tabindex: '-1', draggable: 'true',
+      ondblclick: () => openEntry(ws, side, e),
+      onkeydown: (ev) => { if (ev.key === 'Enter') openEntry(ws, side, e); if (ev.key === 'Delete') remove(ws, side, e); },
+      oncontextmenu: (ev) => { ev.preventDefault(); rowMenu(ws, side, e, { x: ev.clientX, y: ev.clientY }); },
+      ondragstart: (ev) => { ws.files.dragging = { side, entry: e }; ev.dataTransfer.effectAllowed = 'copy'; },
+      ondragend: () => { ws.files.dragging = null; },
+    },
+    h('span', { class: 'fp-name' }, icon(e.dir ? 'folder' : 'file'), h('span', {}, e.name), e.link ? h('span', { class: 'tag' }, 'link') : null),
+    h('span', { class: 'fp-size' }, e.dir ? '' : fmtSize(e.size)),
+    h('span', { class: 'fp-time' }, fmtTime(e.mtime)));
+    row.addEventListener('click', () => { for (const r of $$('.fp-row.sel', p.list)) r.classList.remove('sel'); row.classList.add('sel'); });
+    return row;
+  }));
+}
+
+async function openEntry(ws, side, e) {
+  const p = ws.files[side];
+  if (!e.dir) return transfer(ws, side, e);
+  const path = side === 'local' ? await invoke('local_join', { dir: p.path, name: e.name }) : rjoin(p.path, e.name);
+  navigate(ws, side, path);
+}
+
+function rowMenu(ws, side, e, at) {
+  openMenu(at, [
+    e.dir ? { icon: 'folder-open', label: 'Open', run: () => openEntry(ws, side, e) }
+      : { icon: side === 'local' ? 'upload-simple' : 'download-simple', label: side === 'local' ? `Upload to ${ws.alias}` : 'Download to this computer', run: () => transfer(ws, side, e) },
+    side === 'remote' && !e.dir && { icon: 'download-simple', label: 'Download to…', run: () => saveAs(ws, e) },
+    { icon: 'text-t', label: 'Rename', run: () => rename(ws, side, e) },
+    { icon: 'copy', label: 'Copy path', run: async () => copyText(side === 'local' ? await invoke('local_join', { dir: ws.files.local.path, name: e.name }) : rjoin(ws.files.remote.path, e.name), 'Path copied') },
+    side === 'remote' && '-',
+    side === 'remote' && { icon: 'trash', label: 'Delete', danger: true, run: () => remove(ws, side, e) },
+  ]);
+}
+
+function txRow(ws, label) {
+  const id = uid();
+  const row = h('div', { class: 'tx', id: `tx-${id}` }, h('span', { class: 'tx-name' }, label), h('progress', { value: 0, max: 1 }), h('span', { class: 'tx-num mono' }, 'starting…'));
+  ws.files.tx.append(row);
+  return { id, row };
+}
+
+// shortcut: single files only; folders would need a recursive walk, add when asked for.
+async function transfer(ws, fromSide, e, localTarget) {
+  const fs = ws.files;
+  if (e.dir) return toast('Folder transfers are not supported yet. Zip it first.', 'error');
+  if (fs.id == null) return toast('Not connected', 'error');
+  const down = fromSide === 'remote';
+  const { id, row } = txRow(ws, `${down ? '↓' : '↑'} ${e.name}`);
+  try {
+    if (down) {
+      const local = localTarget ?? await invoke('local_join', { dir: fs.local.path, name: e.name });
+      await invoke('sftp_download', { id: fs.id, remote: rjoin(fs.remote.path, e.name), local, transfer: id });
+      if (!localTarget) navigate(ws, 'local', fs.local.path);
+    } else {
+      const local = await invoke('local_join', { dir: fs.local.path, name: e.name });
+      await invoke('sftp_upload', { id: fs.id, local, remote: rjoin(fs.remote.path, e.name), transfer: id });
+      navigate(ws, 'remote', fs.remote.path);
+    }
+    row.classList.add('ok');
+    setTimeout(() => row.remove(), 2500);
+  } catch (err) {
+    row.classList.add('err');
+    row.querySelector('.tx-num').textContent = String(err);
+    setTimeout(() => row.remove(), 8000);
+  }
+}
+
+async function uploadPaths(ws, paths) {
+  const fs = ws.files;
+  for (const local of paths) {
+    const name = local.split(/[\\/]/).pop();
+    const { id, row } = txRow(ws, `↑ ${name}`);
+    try {
+      await invoke('sftp_upload', { id: fs.id, local, remote: rjoin(fs.remote.path, name), transfer: id });
+      row.classList.add('ok');
+      setTimeout(() => row.remove(), 2500);
+    } catch (err) {
+      row.classList.add('err');
+      row.querySelector('.tx-num').textContent = String(err);
+      setTimeout(() => row.remove(), 8000);
+    }
+  }
+  navigate(ws, 'remote', fs.remote.path);
+}
+
+async function saveAs(ws, e) {
+  const local = await window.__TAURI__.dialog.save({ defaultPath: e.name });
+  if (local) transfer(ws, 'remote', e, local);
+}
+
+async function mkdir(ws, side) {
+  const fs = ws.files;
+  await miniForm({
+    title: 'New folder', ok: 'Create',
+    fields: [{ name: 'name', label: 'Name', placeholder: 'backups' }],
+    submit: async ({ name }) => {
+      if (!name || /[\\/]/.test(name)) throw new Error('Enter a folder name without slashes.');
+      if (side === 'remote') await invoke('sftp_mkdir', { id: fs.id, path: rjoin(fs.remote.path, name) });
+      else throw new Error('Create local folders in your file manager.');
+      navigate(ws, side, fs[side].path);
+    },
+  });
+}
+
+async function rename(ws, side, e) {
+  const fs = ws.files;
+  if (side === 'local') return toast('Rename local files in your file manager', 'error');
+  await miniForm({
+    title: `Rename ${e.name}`, ok: 'Rename',
+    fields: [{ name: 'name', label: 'New name', value: e.name }],
+    submit: async ({ name }) => {
+      if (!name || /\//.test(name)) throw new Error('Enter a name without slashes.');
+      await invoke('sftp_rename', { id: fs.id, from: rjoin(fs.remote.path, e.name), to: rjoin(fs.remote.path, name) });
+      navigate(ws, side, fs.remote.path);
+    },
+  });
+}
+
+async function remove(ws, side, e) {
+  if (side !== 'remote') return;
+  if (!await confirmDialog(`Delete ${e.name}?`, e.dir ? 'Only empty folders can be deleted.' : `This deletes the file on ${ws.alias}. It cannot be undone.`)) return;
+  try {
+    await invoke('sftp_remove', { id: ws.files.id, path: rjoin(ws.files.remote.path, e.name), dir: e.dir });
+    navigate(ws, side, ws.files.remote.path);
+  } catch (err) { toast(String(err), 'error'); }
+}
+
+// Files dropped from the OS file manager upload into the open remote folder.
+window.__TAURI__.webview?.getCurrentWebview?.().onDragDropEvent?.((ev) => {
+  const ws = active;
+  if (ev.payload.type !== 'drop' || ws?.kind !== 'files' || ws.files.id == null) return;
+  uploadPaths(ws, ev.payload.paths);
+});
+
+function pickFilesHost() {
+  openPalette('');
+  $('#palette-input').placeholder = 'Browse files on which host?';
+  filesPick = true;
+  renderPalette();
+}
+let filesPick = false;
+
+// ================= sync =================
+let syncUnlocked = false;
+let syncTimer = null;
+const SYNCED = ['snippets', 'tunnels', 'settings', 'fav', 'collapsedGroups'];
+const syncDoc = () => ({ updatedAt: S.updatedAt ?? Date.now(), ...Object.fromEntries(SYNCED.map((k) => [k, S[k]])) });
+
+function renderSync() {
+  $('#sync-folder').textContent = S.sync.folder || 'No folder chosen';
+  $('#sync-unlock-form').hidden = !S.sync.folder || syncUnlocked;
+  $('#sync-actions').hidden = !syncUnlocked;
+  $('#s-autosync').checked = S.sync.auto;
+  $('#sync-status').textContent = S.sync.syncedAt ? `Last synced ${relTime(S.sync.syncedAt)}` : 'Not synced yet';
+}
+
+$('#sync-choose').addEventListener('click', async () => {
+  const folder = await window.__TAURI__.dialog.open({ directory: true, title: 'Choose a sync folder' });
+  if (!folder) return;
+  S.sync.folder = folder;
+  syncUnlocked = false;
+  await invoke('sync_lock');
+  persist(false);
+  renderSync();
+});
+
+$('#sync-unlock-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const existed = await invoke('sync_unlock', { folder: S.sync.folder, passphrase: $('#sync-pass').value });
+    $('#sync-pass').value = '';
+    syncUnlocked = true;
+    if (existed) await syncPull(true); else await syncPush();
+    toast(existed ? 'Sync unlocked' : 'Sync started: created an encrypted file in that folder');
+  } catch (err) { toast(String(err), 'error'); }
+  renderSync();
+});
+
+async function syncPush() {
+  await invoke('sync_push', { folder: S.sync.folder, doc: syncDoc() });
+  S.sync.syncedAt = Date.now();
+  persist(false);
+  renderSync();
+}
+
+// auto: take the remote copy only when it is newer than ours
+async function syncPull(auto = false) {
+  const doc = await invoke('sync_pull', { folder: S.sync.folder });
+  if (!doc) return syncPush();
+  if (auto && (doc.updatedAt ?? 0) <= (S.updatedAt ?? 0)) return syncPush();
+  if (!auto && !await confirmDialog('Replace local data?', 'Snippets, tunnels, favorites and settings on this device will be replaced by the synced copy.', 'Replace')) return;
+  for (const k of SYNCED) if (doc[k] !== undefined) S[k] = k === 'settings' ? { ...DEFAULTS.settings, ...doc[k] } : doc[k];
+  S.updatedAt = doc.updatedAt;
+  S.sync.syncedAt = Date.now();
+  invoke('save_state', { state: S });
+  applySettings();
+  renderSnippets();
+  renderTunnels();
+  renderHosts();
+  renderSync();
+  toast('Pulled synced data');
+}
+
+function autoPush() {
+  if (!syncUnlocked || !S.sync.auto || !S.sync.folder) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => syncPush().catch((e) => toast(`Sync failed: ${e}`, 'error')), 1500);
+}
+
+$('#sync-push').addEventListener('click', () => syncPush().then(() => toast('Pushed')).catch((e) => toast(String(e), 'error')));
+$('#sync-pull').addEventListener('click', () => syncPull(false).catch((e) => toast(String(e), 'error')));
+$('#s-autosync').addEventListener('change', (e) => { S.sync.auto = e.target.checked; persist(false); });
+
 // ================= settings =================
 function applySettings() {
   for (const ws of tabs) for (const p of ws.panes) {
@@ -1289,7 +1631,7 @@ $('#s-cursor').addEventListener('click', (e) => { const v = e.target.closest('bu
 for (const [id, key] of [['#s-blink', 'cursorBlink'], ['#s-copysel', 'copyOnSelect'], ['#s-rclick', 'rightClickPaste'], ['#s-reconnect', 'autoReconnect']]) {
   $(id).addEventListener('change', (e) => { S.settings[key] = e.target.checked; applySettings(); });
 }
-function openSettings() { renderSettings(); $('#settings').showModal(); }
+function openSettings() { renderSettings(); renderSync(); $('#settings').showModal(); }
 $('#settings').addEventListener('close', () => focusedPane()?.term.focus());
 
 function zoom(delta) {
@@ -1301,6 +1643,7 @@ function zoom(delta) {
 const ACTIONS = [
   { label: 'New host', icon: 'plus', run: () => openForm(null) },
   { label: 'Local terminal', icon: 'terminal', keys: 'Ctrl Shift L', run: openLocal },
+  { label: 'Browse files (SFTP)…', icon: 'folder-open', keys: 'Ctrl Shift S', run: () => (focusedPane()?.kind === 'ssh' ? openFiles(focusedPane().alias) : pickFilesHost()) },
   { label: 'Split right', icon: 'columns', keys: 'Ctrl Shift E', when: () => active, run: () => split('row') },
   { label: 'Split down', icon: 'rows', keys: 'Ctrl Shift O', when: () => active, run: () => split('col') },
   { label: 'Type in all panes (toggle)', icon: 'broadcast', keys: 'Ctrl Shift A', when: () => active?.panes.length > 1, run: toggleBroadcast },
@@ -1347,7 +1690,11 @@ function openPalette(prefill = '') {
   $('#palette').showModal();
   $('#palette-input').focus();
 }
-$('#palette').addEventListener('close', () => focusedPane()?.term.focus());
+$('#palette').addEventListener('close', () => {
+  filesPick = false;
+  $('#palette-input').placeholder = 'Connect to host, run a snippet or a command';
+  focusedPane()?.term.focus();
+});
 
 function renderPalette() {
   const q = $('#palette-input').value.trim();
@@ -1355,8 +1702,8 @@ function renderPalette() {
     const m = fuzzy(q, x.alias) ?? (q && (fuzzy(q, addr(x)) || fuzzy(q, x.group ?? '')) ? { score: 5, idx: [] } : null);
     return m && { kind: 'host', x, m, sort: m.score + (isFav(x.alias) ? 3 : 0) + (S.recent[x.alias] ? 2 : 0) };
   }).filter(Boolean).sort((a, b) => b.sort - a.sort || (S.recent[b.x.alias] ?? 0) - (S.recent[a.x.alias] ?? 0));
-  const snipOpts = q ? S.snippets.map((s) => { const m = fuzzy(q, s.name); return m && { kind: 'snippet', s, m }; }).filter(Boolean) : [];
-  const actOpts = ACTIONS.filter((a) => !a.when || a.when()).map((a) => {
+  const snipOpts = q && !filesPick ? S.snippets.map((s) => { const m = fuzzy(q, s.name); return m && { kind: 'snippet', s, m }; }).filter(Boolean) : [];
+  const actOpts = (filesPick ? [] : ACTIONS).filter((a) => !a.when || a.when()).map((a) => {
     const m = fuzzy(q, a.label);
     return m && { kind: 'action', a, m };
   }).filter(Boolean).sort((a, b) => b.m.score - a.m.score);
@@ -1369,7 +1716,7 @@ function renderPalette() {
     rows.push(h('li', { class: 'group', role: 'presentation' }, label));
     for (const o of list) rows.push(h('li', { class: 'opt', role: 'option', id: `opt-${i}`, 'data-i': i++ }, ...render(o)));
   };
-  group('Connect', hostOpts, (o) => [avatar(o.x.alias),
+  group(filesPick ? 'Browse files on' : 'Connect', hostOpts, (o) => [avatar(o.x.alias),
     h('div', { class: 'opt-main' }, h('div', {}, highlight(o.x.alias, o.m.idx)), h('small', {}, addr(o.x) + (o.x.group ? `  ·  ${o.x.group}` : ''))),
     isFav(o.x.alias) ? icon('star-fill') : null]);
   group('Snippets', snipOpts, (o) => [h('span', { class: 'op-icon' }, icon('play')),
@@ -1393,7 +1740,7 @@ function runPalette(i = paletteSel) {
   const o = paletteItems[i];
   if (!o) return;
   $('#palette').close();
-  if (o.kind === 'host') connect(o.x.alias);
+  if (o.kind === 'host') (filesPick ? openFiles : connect)(o.x.alias);
   else if (o.kind === 'snippet') runSnippet(o.s);
   else o.a.run();
 }
@@ -1412,7 +1759,7 @@ function toggleSidebar(force) {
   const collapsed = $('#app').classList.toggle('collapsed', force);
   $('#expand').hidden = !collapsed;
   S.sidebarCollapsed = collapsed;
-  persist();
+  persist(false);
   setTimeout(() => active?.panes.forEach((p) => p.fit.fit()), 240);
 }
 $('#collapse').addEventListener('click', () => toggleSidebar(true));
@@ -1420,7 +1767,7 @@ $('#expand').addEventListener('click', () => toggleSidebar(false));
 
 function showView(view) {
   S.view = view;
-  persist();
+  persist(false);
   for (const b of $$('.side-nav button')) b.setAttribute('aria-selected', String(b.dataset.view === view));
   for (const v of $$('.view')) v.hidden = v.dataset.view !== view;
   if (view === 'keys') loadKeys();
@@ -1452,6 +1799,7 @@ window.addEventListener('keydown', (e) => {
     else if (k === 'KeyD') p?.kind === 'ssh' && connect(p.alias);
     else if (k === 'KeyB') toggleSidebar();
     else if (k === 'KeyL') openLocal();
+    else if (k === 'KeyS') (p?.kind === 'ssh' ? openFiles(p.alias) : pickFilesHost());
     else if (k === 'KeyE') split('row');
     else if (k === 'KeyO') split('col');
     else if (k === 'KeyA') active?.panes.length > 1 ? toggleBroadcast() : (handled = false);
@@ -1478,6 +1826,7 @@ window.addEventListener('keydown', (e) => {
   if (S.sidebarCollapsed) toggleSidebar(true);
   showView(S.view);
   renderSettings();
+  renderSync();
   renderSnippets();
   renderTunnels();
   updateStatus();

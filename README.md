@@ -9,8 +9,21 @@ Built with [Tauri 2](https://tauri.app) (Rust) and [xterm.js](https://xtermjs.or
 - **Uses your existing `~/.ssh/config`.** Hosts you add in Hostdeck still work with plain `ssh <alias>` in any terminal.
 - **Add, edit and delete hosts** (`HostName`, `User`, `Port`, `IdentityFile`). Other options, comments, `Host *` and `Match` blocks are kept exactly as written. The previous file is saved to `~/.ssh/config.bak` before every write.
 - **Real terminal.** Each tab runs your system `ssh` client in a PTY (ConPTY on Windows), so vim, nano, htop, tmux, colors, mouse support and resizing all work. Keys, agent, `known_hosts`, passwords, 2FA and `ProxyJump` are handled by OpenSSH as usual.
-- **Multiple tabs** and a host filter. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> / <kbd>V</kbd> copy and paste.
+- **Tabs and split panes.** Up to 4 panes per tab, plus broadcast typing that sends the same keystrokes to every pane. Local shell tabs, tab rename and drag reorder, auto-reconnect.
+- **Command palette** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>) with fuzzy search across hosts, snippets and actions.
+- **Host groups, ProxyJump, agent forwarding, keep-alive and Local/RemoteForward** fields. Paste an `ssh …` command to fill the form, or import from PuTTY.
+- **Snippets:** saved commands you send to the focused terminal.
+- **Tunnels:** background `ssh -N` port forwards with start/stop, autostart, and error reporting.
+- **Files:** a two-pane SFTP browser with drag-and-drop between panes or from your file manager, and transfer progress.
+- **Keys:** list your keys, generate ed25519 keys, install a public key on a server, and forget stale `known_hosts` entries.
+- **Session logging** to `Documents/Hostdeck/logs`, plus <kbd>Ctrl</kbd>+click to open links.
+- **Encrypted sync** of snippets, tunnels, favorites and settings through any folder, using XChaCha20-Poly1305 with an Argon2id passphrase key.
 - **Small.** Native binary using the system webview. No Electron, no Node.
+
+### Limits
+
+- Tunnels and Files run `ssh` without a terminal, so they need key or agent login. Install your key from the Keys view first.
+- File transfers handle single files. Zip a folder before moving it.
 
 ## Install
 

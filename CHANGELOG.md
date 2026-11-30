@@ -17,3 +17,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Settings: four terminal themes, font size, cursor style and blink, copy on select, right-click paste.
 - Host form with live config preview and inline validation.
 - Geist and JetBrains Mono fonts and Phosphor icons, all vendored.
+- Split panes (up to 4 per tab), broadcast input, local shell tabs, tab rename and drag reorder.
+- Host groups, ProxyJump, ForwardAgent, ServerAliveInterval, and Local/RemoteForward fields. Paste-an-ssh-command fill and PuTTY import.
+- Snippets, background tunnels, an SSH key manager (generate, install, copy), and a known_hosts cleaner.
+- Two-pane SFTP file browser over the system ssh subsystem, with progress and drag-and-drop.
+- Session logging, Ctrl+click links, and auto-reconnect.
+- Encrypted folder sync of app data.
+- App data moved to `hostdeck.json` in the app config folder (migrated automatically from the first version).
