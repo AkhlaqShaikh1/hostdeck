@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod db;
 mod mcp;
 mod pty;
 mod sftp;
@@ -29,12 +30,9 @@ fn delete_host(alias: String) -> Result<(), String> {
 /// Newest-first entries from the AI agent activity log.
 #[tauri::command]
 fn agent_log(limit: usize) -> Vec<serde_json::Value> {
-    let text = std::fs::read_to_string(mcp::log_path()).unwrap_or_default();
-    text.lines()
-        .rev()
-        .take(limit.min(500))
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+    db::open(&state::config_dir())
+        .and_then(|c| db::read_log(&c, limit.min(500)))
+        .unwrap_or_default()
 }
 
 /// Folders and files the UI may show or reveal.
@@ -46,8 +44,7 @@ fn paths(app: AppHandle) -> Result<serde_json::Value, String> {
         "sshDir": sshconfig::ssh_dir(),
         "sshConfig": sshconfig::path(),
         "logs": pty::logs_dir(&app)?,
-        "state": state::state_path(),
-        "agentLog": mcp::log_path(),
+                "database": state::db_path(),
         "agentFolder": agent_folder,
         "exe": std::env::current_exe().map_err(|e| e.to_string())?,
     }))

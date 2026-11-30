@@ -34,4 +34,5 @@ See [docs/security/2026-11-30-security-review.md](docs/security/2026-11-30-secur
 - Session logging, Ctrl+click links, and auto-reconnect.
 - Encrypted folder sync of app data.
 - AI agent support: the `hostdeck mcp` MCP server (stdio) with per-host Read/Full access, off by default, and an activity log in the new Agents view.
-- App data moved to `hostdeck.json` in the app config folder (migrated automatically from the first version).
+- App data and the agent activity log are stored in SQLite (`hostdeck.db` in the app config folder: WAL mode, schema versioned with `user_version`). Older `hostdeck.json`, `agent-log.jsonl` and localStorage data are migrated automatically, and the old files are kept as `*.migrated`.
+- Windows MSI installer: installs to Program Files (asks for admin), adds a Start-menu shortcut and an Apps & features uninstall entry, and keeps a fixed UpgradeCode so new versions upgrade in place.

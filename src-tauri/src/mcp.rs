@@ -6,8 +6,8 @@
 //! - per-host access: off / read (list, read, download) / full (also run commands, write, upload);
 //! - permissions are re-read from hostdeck.json on every call, so changes apply immediately;
 //! - ssh runs with BatchMode, so an agent can never answer a password prompt;
-//! - every call is appended to agent-log.jsonl (commands and paths, never file contents).
-use crate::{sftp, sshconfig, state};
+//! - every call is recorded in the agent_log table of hostdeck.db (commands and paths, never file contents).
+use crate::{db, sftp, sshconfig, state};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -20,10 +20,6 @@ use std::{
 const OUTPUT_CAP: usize = 64 * 1024;
 const READ_DEFAULT: u64 = 256 * 1024;
 const READ_MAX: u64 = 2 * 1024 * 1024;
-
-pub fn log_path() -> PathBuf {
-    state::config_dir().join("agent-log.jsonl")
-}
 
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 enum Access {
@@ -395,19 +391,14 @@ fn log(client: &str, tool: &str, args: &Value, ok: bool, summary: &str) {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    let mut d = detail(tool, args);
-    d.truncate(500);
-    let line = json!({
+    // char-based cut: String::truncate panics inside a multi-byte character
+    let d: String = detail(tool, args).chars().take(500).collect();
+    let entry = json!({
         "ts": ts, "client": client, "tool": tool, "host": args["host"].as_str().unwrap_or(""),
         "detail": d, "ok": ok, "summary": summary.lines().next().unwrap_or("").chars().take(200).collect::<String>(),
     });
-    let _ = std::fs::create_dir_all(state::config_dir());
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path())
-    {
-        let _ = writeln!(f, "{line}");
+    if let Err(err) = db::open(&state::config_dir()).and_then(|c| db::insert_log(&c, &entry)) {
+        eprintln!("hostdeck: could not write agent activity log: {err}");
     }
 }
 
@@ -564,8 +555,9 @@ mod tests {
         .unwrap();
         assert_eq!(r["error"]["code"], -32601);
 
-        let logged = std::fs::read_to_string(dir.join("agent-log.jsonl")).unwrap();
-        let entry: Value = serde_json::from_str(logged.lines().last().unwrap()).unwrap();
+        let entry = crate::db::read_log(&crate::db::open(&dir).unwrap(), 1)
+            .unwrap()
+            .remove(0);
         assert_eq!(
             (
                 entry["client"].as_str(),

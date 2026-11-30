@@ -1,8 +1,9 @@
-//! App data (snippets, settings, tunnels, favorites, agent access…) as one JSON document.
+//! App data (snippets, settings, tunnels, favorites, agent access…) in SQLite (`hostdeck.db`).
 //! Hosts are not stored here; they live in ~/.ssh/config.
 //! The GUI and the `hostdeck mcp` process both use these paths, so they must not depend on Tauri.
+use crate::db;
 use serde_json::Value;
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const IDENTIFIER: &str = "dev.local.hostdeck"; // must match tauri.conf.json `identifier`
@@ -26,34 +27,22 @@ pub fn config_dir() -> PathBuf {
     base.join(IDENTIFIER)
 }
 
-pub fn state_path() -> PathBuf {
-    config_dir().join("hostdeck.json")
+pub fn db_path() -> PathBuf {
+    config_dir().join("hostdeck.db")
 }
 
 pub fn read() -> Result<Value, String> {
-    match fs::read_to_string(state_path()) {
-        Ok(text) => {
-            serde_json::from_str(&text).map_err(|e| format!("hostdeck.json is corrupt: {e}"))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Object(Default::default())),
-        Err(e) => Err(e.to_string()),
-    }
+    db::read(&db::open(&config_dir())?)
 }
 
-/// Write via a temp file + rename so a crash never leaves a half-written file.
 pub fn write(state: &Value) -> Result<(), String> {
     if !state.is_object() {
         return Err("state must be an object".into());
     }
-    let text = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
-    if text.len() > MAX_BYTES {
+    if state.to_string().len() > MAX_BYTES {
         return Err("state too large".into());
     }
-    let path = state_path();
-    fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    db::write(&mut db::open(&config_dir())?, state)
 }
 
 #[tauri::command]

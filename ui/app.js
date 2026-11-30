@@ -157,7 +157,7 @@ function miniForm({ title, sub = '', ok = 'Save', fields, submit }) {
   });
 }
 
-// ================= app state (hostdeck.json via backend) =================
+// ================= app state (hostdeck.db via backend) =================
 const THEMES = {
   midnight: {
     name: 'Midnight', background: '#0c0c0e', foreground: '#e4e4e7', cursor: '#3ecf8e', cursorAccent: '#0c0c0e',
@@ -1674,7 +1674,7 @@ async function loadAgentLog() {
 }
 
 for (const b of $$('[data-copy]')) b.addEventListener('click', () => copyText($(`#${b.dataset.copy}`).textContent, 'Copied'));
-$('#agent-log-open').addEventListener('click', () => paths.agentLog && opener.revealItemInDir(paths.agentLog).catch(() => toast('No activity yet')));
+$('#agent-log-open').addEventListener('click', () => paths.database && opener.revealItemInDir(paths.database).catch(() => toast('No data yet')));
 $('#agent-folder-open').addEventListener('click', () => paths.agentFolder && opener.revealItemInDir(paths.agentFolder));
 $('#sb-agents').addEventListener('click', () => { toggleSidebar(false); showView('agents'); });
 

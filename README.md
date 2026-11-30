@@ -33,7 +33,7 @@ The Agents view shows the exact command for your install. Its tools are `list_ho
 - **Off by default.** Turn on *Allow AI agents*, then share hosts one by one. **Read** allows listing, reading and downloading files. **Full** also allows running commands, writing and uploading.
 - **Permissions are re-read on every call.** Turning a host off takes effect immediately.
 - **No password prompts.** ssh runs in BatchMode, so shared hosts need key or agent login.
-- **Everything is logged.** Every call goes to `agent-log.jsonl` (commands and paths, never file contents) and shows up in the Agents view.
+- **Everything is logged.** Every call is recorded in the `agent_log` table of `hostdeck.db` (commands and paths, never file contents) and shows up in the Agents view.
 
 ### Limits
 

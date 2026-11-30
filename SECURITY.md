@@ -34,7 +34,7 @@ In scope, among others:
 - **Config injection.** Writing attacker-controlled options into `~/.ssh/config`, for example `ProxyCommand` via form fields, pasted ssh commands or PuTTY import.
 - **Command-line injection.** Argument or option injection into `ssh`, `ssh-keygen` or the shell.
 - **Untrusted server data.** Server-controlled data (terminal output, OSC sequences, SFTP file names) escaping its sandbox: path traversal, opening non-http links, script execution in the webview.
-- **Agent permission bypass.** Bypassing `hostdeck mcp` permissions: reaching an unshared host, running commands with Read access, touching local files outside the agent folder, or actions missing from `agent-log.jsonl`.
+- **Agent permission bypass.** Bypassing `hostdeck mcp` permissions: reaching an unshared host, running commands with Read access, touching local files outside the agent folder, or actions missing from the agent activity log.
 - **Sync.** Breaking sync confidentiality or integrity.
 - **Build pipeline.** Supply-chain issues in the build or release workflows.
 
