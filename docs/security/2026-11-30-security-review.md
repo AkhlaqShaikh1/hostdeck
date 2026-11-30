@@ -141,12 +141,12 @@ Session logging is opt-in per session and writes raw output to `Documents/Hostde
 
 | Crate | Advisory | Kind | Pulled in by |
 |---|---|---|---|
-| glib 0.18.5 | RUSTSEC-2024-0429 | unsound (`VariantStrIter`) | gtk → tao/wry/tauri (Linux) |
+| glib 0.18.5 | RUSTSEC-2024-0429 / GHSA-wrw7-89jp-8q8g | unsound (`VariantStrIter`) | gtk → tao/wry/tauri (Linux only) |
 | proc-macro-error 1.0.4 | RUSTSEC-2024-0370 | unmaintained | glib-macros (build time) |
 | zvariant 5.15.1, zvariant_derive, zbus_names | RUSTSEC-2026-0370/0371/0372 | unmaintained | zbus → tauri-plugin-opener (Linux D-Bus) |
 | chrono 0.4.45 | RUSTSEC-2026-0543 | unmaintained | build/dev tooling |
 
-Hostdeck does not call the affected glib API. The CI `audit` job fails on any future vulnerability, and Dependabot tracks upgrades. The vendored front-end libraries (xterm 5.5.0, addon-fit 0.10.0, addon-search 0.15.0, addon-web-links 0.11.0) have no known advisories as of this review.
+Hostdeck does not call the affected glib API, and glib is not in the Windows build (`cargo tree -i glib --target x86_64-pc-windows-msvc` is empty). The fix (glib 0.20) needs Tauri to move off gtk-rs 0.18, so the matching Dependabot alert is dismissed as tolerable risk until then. The CI `audit` job fails on any future vulnerability, and Dependabot tracks upgrades. The vendored front-end libraries (xterm 5.5.0, addon-fit 0.10.0, addon-search 0.15.0, addon-web-links 0.11.0) have no known advisories as of this review.
 
 ## 4. Controls verified as working
 
