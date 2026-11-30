@@ -59,6 +59,22 @@ async fn session(state: &Sftps, id: u32) -> Result<Arc<SftpSession>, String> {
 /// Connect and return (session id, remote home directory).
 #[tauri::command]
 pub async fn sftp_open(state: State<'_, Sftps>, alias: String) -> Result<(u32, String), String> {
+    let (sftp, child) = connect(&alias).await?;
+    let home = sftp.canonicalize(".").await.map_err(err)?.to_string();
+    let id = state.next.fetch_add(1, Ordering::Relaxed);
+    state.map.lock().await.insert(
+        id,
+        Conn {
+            sftp: Arc::new(sftp),
+            child,
+        },
+    );
+    Ok((id, home))
+}
+
+/// Start `ssh -s <alias> sftp` and run the SFTP handshake over its stdio.
+/// The returned child must be kept alive (it is killed on drop).
+pub async fn connect(alias: &str) -> Result<(SftpSession, Child), String> {
     let mut cmd = Command::new("ssh");
     cmd.args([
         "-o",
@@ -67,7 +83,7 @@ pub async fn sftp_open(state: State<'_, Sftps>, alias: String) -> Result<(u32, S
         "ServerAliveInterval=30",
         "-s",
         "--",
-        &alias,
+        alias,
         "sftp",
     ])
     .stdin(Stdio::piped())
@@ -116,16 +132,7 @@ pub async fn sftp_open(state: State<'_, Sftps>, alias: String) -> Result<(u32, S
         let mut sink = Vec::new();
         let _ = stderr.read_to_end(&mut sink).await;
     });
-    let home = sftp.canonicalize(".").await.map_err(err)?.to_string();
-    let id = state.next.fetch_add(1, Ordering::Relaxed);
-    state.map.lock().await.insert(
-        id,
-        Conn {
-            sftp: Arc::new(sftp),
-            child,
-        },
-    );
-    Ok((id, home))
+    Ok((sftp, child))
 }
 
 #[tauri::command]
@@ -146,7 +153,7 @@ pub async fn sftp_list(
     list(&*session(&state, id).await?, path).await
 }
 
-async fn list(s: &SftpSession, path: String) -> Result<Vec<Entry>, String> {
+pub async fn list(s: &SftpSession, path: String) -> Result<Vec<Entry>, String> {
     let mut out: Vec<Entry> = s
         .read_dir(path)
         .await
@@ -284,7 +291,7 @@ fn emitter(app: AppHandle, transfer: String) -> impl FnMut(u64, u64) {
     }
 }
 
-async fn download(
+pub async fn download(
     s: &SftpSession,
     remote: String,
     local: &str,
@@ -305,7 +312,7 @@ async fn download(
     res
 }
 
-async fn upload(
+pub async fn upload(
     s: &SftpSession,
     local: &str,
     remote: String,

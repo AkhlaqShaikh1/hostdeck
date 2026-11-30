@@ -189,6 +189,8 @@ const DEFAULTS = {
   settings: { theme: 'midnight', fontSize: 14, cursorStyle: 'block', cursorBlink: true, copyOnSelect: false, rightClickPaste: true, autoReconnect: true },
   fav: [], recent: {}, snippets: [], tunnels: [], collapsedGroups: [], sidebarCollapsed: false, view: 'hosts',
   sync: { folder: '', auto: true, syncedAt: 0 },
+  // AI agent access (never synced: permissions stay per device)
+  agents: { enabled: false, hosts: {} },
 };
 let S = structuredClone(DEFAULTS);
 let saveTimer = null;
@@ -206,7 +208,7 @@ async function loadState() {
   let loaded = {};
   try { loaded = await invoke('load_state'); } catch (e) { toast(String(e), 'error'); }
   if (!Object.keys(loaded).length) loaded = migrateLocalStorage();
-  S = { ...structuredClone(DEFAULTS), ...loaded, settings: { ...DEFAULTS.settings, ...loaded.settings }, sync: { ...DEFAULTS.sync, ...loaded.sync } };
+  S = { ...structuredClone(DEFAULTS), ...loaded, settings: { ...DEFAULTS.settings, ...loaded.settings }, sync: { ...DEFAULTS.sync, ...loaded.sync }, agents: { ...DEFAULTS.agents, ...loaded.agents } };
 }
 
 // One-time import of prefs from the first version, which used localStorage.
@@ -321,6 +323,7 @@ function renderHosts() {
   ]) $(id).replaceChildren(...values.map((v) => h('option', { value: v })));
   renderWelcome();
   updateStatus();
+  if (S.view === 'agents') renderAgents();
 }
 
 function renderWelcome() {
@@ -346,6 +349,8 @@ async function deleteHost(x) {
   if (!await confirmDialog(`Delete ${x.alias}?`, 'This removes the Host block from ~/.ssh/config. The previous file is kept as ~/.ssh/config.bak.')) return;
   try {
     await invoke('delete_host', { alias: x.alias });
+    delete S.agents.hosts[x.alias];
+    persist(false);
     toast(`Deleted ${x.alias}`);
   } catch (e) {
     toast(String(e), 'error');
@@ -767,6 +772,9 @@ function updateStatus() {
   const running = [...tunnelRuns.values()].filter((r) => r.state === 'up').length;
   $('#sb-tunnels').hidden = !running;
   $('#sb-tunnels span').textContent = `${running} tunnel${running === 1 ? '' : 's'}`;
+  const shared = Object.values(S.agents.hosts).filter((a) => a !== 'off').length;
+  $('#sb-agents').hidden = !S.agents.enabled;
+  $('#sb-agents span').textContent = `Agents · ${shared} host${shared === 1 ? '' : 's'}`;
   $('#sb-rec').hidden = !p?.log;
   $('#sb-bcast').hidden = !active?.broadcast;
   if (!p && active?.kind === 'files') {
@@ -932,6 +940,7 @@ form.addEventListener('submit', async (e) => {
       S.fav = S.fav.map((a) => (a === editing ? host.alias : a));
       if (S.recent[editing]) { S.recent[host.alias] = S.recent[editing]; delete S.recent[editing]; }
       for (const t of S.tunnels) if (t.alias === editing) t.alias = host.alias;
+      if (S.agents.hosts[editing]) { S.agents.hosts[host.alias] = S.agents.hosts[editing]; delete S.agents.hosts[editing]; }
       persist();
     }
     $('#form-dialog').close();
@@ -1598,6 +1607,63 @@ $('#sync-push').addEventListener('click', () => syncPush().then(() => toast('Pus
 $('#sync-pull').addEventListener('click', () => syncPull(false).catch((e) => toast(String(e), 'error')));
 $('#s-autosync').addEventListener('change', (e) => { S.sync.auto = e.target.checked; persist(false); });
 
+// ================= AI agents (MCP) =================
+let agentPoll = null;
+const ACCESS = [['off', 'Off'], ['read', 'Read'], ['full', 'Full']];
+
+function renderAgents() {
+  const exe = paths.exe ?? 'hostdeck';
+  $('#agents-enabled').checked = S.agents.enabled;
+  $('#agent-cmd-claude').textContent = `claude mcp add hostdeck -- "${exe}" mcp`;
+  $('#agent-cmd-json').textContent = JSON.stringify({ mcpServers: { hostdeck: { command: exe, args: ['mcp'] } } });
+  $('[data-view="agents"]', $('.side-scroll')).classList.toggle('agents-off', !S.agents.enabled);
+  $('#agent-hosts').replaceChildren(...hosts.map((x) => {
+    const level = S.agents.hosts[x.alias] ?? 'off';
+    const seg = h('div', { class: 'seg mini', role: 'radiogroup', 'aria-label': `Agent access for ${x.alias}` },
+      ...ACCESS.map(([v, l]) => h('button', {
+        type: 'button', role: 'radio', 'data-v': v, 'aria-checked': String(v === level), class: `lvl-${v}`,
+        onclick: () => setAgentAccess(x.alias, v),
+      }, l)));
+    return h('li', { class: 'item agent-host' },
+      avatar(x.alias),
+      h('div', { class: 'item-main' }, h('div', { class: 'item-title' }, x.alias), h('div', { class: 'item-sub mono' }, addr(x))),
+      seg);
+  }));
+  loadAgentLog();
+  updateStatus();
+}
+
+async function setAgentAccess(alias, level) {
+  if (level === 'full' && S.agents.hosts[alias] !== 'full'
+    && !await confirmDialog(`Give agents full access to ${alias}?`, 'They will be able to run any command as the configured user and change files. Every action is logged here.', 'Allow')) return;
+  if (level === 'off') delete S.agents.hosts[alias]; else S.agents.hosts[alias] = level;
+  persist(false);
+  renderAgents();
+}
+
+$('#agents-enabled').addEventListener('change', (e) => {
+  S.agents.enabled = e.target.checked;
+  persist(false);
+  renderAgents();
+  toast(S.agents.enabled ? 'AI agents can now use the hosts you share' : 'AI agent access turned off');
+});
+
+async function loadAgentLog() {
+  let entries = [];
+  try { entries = await invoke('agent_log', { limit: 40 }); } catch { /* no log yet */ }
+  $('#agent-activity-empty').hidden = entries.length > 0;
+  $('#agent-activity').replaceChildren(...entries.map((e) => h('li', { class: `item activity ${e.ok ? 'ok' : 'err'}`, title: e.summary || '' },
+    h('span', { class: 'act-dot' }),
+    h('div', { class: 'item-main' },
+      h('div', { class: 'item-title' }, h('span', { class: 'mono' }, e.tool), e.host ? h('span', { class: 'tag' }, e.host) : null),
+      e.detail ? h('div', { class: 'item-sub mono' }, e.detail) : null,
+      h('div', { class: 'item-sub' }, `${e.client} · ${relTime(e.ts)}${e.ok ? '' : ` · ${e.summary}`}`)))));
+}
+
+for (const b of $$('[data-copy]')) b.addEventListener('click', () => copyText($(`#${b.dataset.copy}`).textContent, 'Copied'));
+$('#agent-log-open').addEventListener('click', () => paths.agentLog && opener.revealItemInDir(paths.agentLog).catch(() => toast('No activity yet')));
+$('#sb-agents').addEventListener('click', () => { toggleSidebar(false); showView('agents'); });
+
 // ================= settings =================
 function applySettings() {
   for (const ws of tabs) for (const p of ws.panes) {
@@ -1656,6 +1722,7 @@ const ACTIONS = [
   { label: 'New snippet', icon: 'code', run: () => editSnippet(null) },
   { label: 'New tunnel', icon: 'arrows-left-right', run: () => editTunnel(null) },
   { label: 'Generate SSH key', icon: 'key', run: generateKeyFlow },
+  { label: 'AI agent access', icon: 'robot', run: () => { toggleSidebar(false); showView('agents'); } },
   { label: 'Install a public key on a host', icon: 'upload-simple', run: () => installKeyFlow(focusedPane()?.alias ?? null) },
   { label: 'Import hosts from PuTTY', icon: 'download-simple', run: importPutty },
   { label: 'Open logs folder', icon: 'folder-open', run: () => opener.revealItemInDir(paths.logs).catch(() => toast('No logs yet')) },
@@ -1771,6 +1838,8 @@ function showView(view) {
   for (const b of $$('.side-nav button')) b.setAttribute('aria-selected', String(b.dataset.view === view));
   for (const v of $$('.view')) v.hidden = v.dataset.view !== view;
   if (view === 'keys') loadKeys();
+  clearInterval(agentPoll);
+  if (view === 'agents') { renderAgents(); agentPoll = setInterval(loadAgentLog, 3000); }
 }
 for (const b of $$('.side-nav button')) b.addEventListener('click', () => showView(b.dataset.view));
 

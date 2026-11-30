@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod mcp;
 mod pty;
 mod sftp;
 mod sshconfig;
@@ -25,18 +26,35 @@ fn delete_host(alias: String) -> Result<(), String> {
     sshconfig::delete(&sshconfig::path(), &alias)
 }
 
-/// Folders the UI may reveal in the file manager.
+/// Newest-first entries from the AI agent activity log.
+#[tauri::command]
+fn agent_log(limit: usize) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(mcp::log_path()).unwrap_or_default();
+    text.lines()
+        .rev()
+        .take(limit.min(500))
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// Folders and files the UI may show or reveal.
 #[tauri::command]
 fn paths(app: AppHandle) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({
         "sshDir": sshconfig::ssh_dir(),
         "sshConfig": sshconfig::path(),
         "logs": pty::logs_dir(&app)?,
-        "state": state::state_path(&app)?,
+        "state": state::state_path(),
+        "agentLog": mcp::log_path(),
+        "exe": std::env::current_exe().map_err(|e| e.to_string())?,
     }))
 }
 
 fn main() {
+    // `hostdeck mcp`: run as an MCP server for AI agents instead of opening the window
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        std::process::exit(mcp::run());
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -49,6 +67,7 @@ fn main() {
             save_host,
             delete_host,
             paths,
+            agent_log,
             pty::open_session,
             pty::open_local,
             pty::keygen_session,

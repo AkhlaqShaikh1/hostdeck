@@ -20,6 +20,21 @@ Built with [Tauri 2](https://tauri.app) (Rust) and [xterm.js](https://xtermjs.or
 - **Encrypted sync** of snippets, tunnels, favorites and settings through any folder, using XChaCha20-Poly1305 with an Argon2id passphrase key.
 - **Small.** Native binary using the system webview. No Electron, no Node.
 
+### AI agents (MCP)
+
+`hostdeck mcp` runs Hostdeck as a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio, so Claude Code and other MCP clients can use your servers:
+
+```sh
+claude mcp add hostdeck -- "/path/to/hostdeck" mcp
+```
+
+The Agents view shows the exact command for your install. Its tools are `list_hosts`, `run_command`, `list_directory`, `read_file`, `write_file`, `download_file`, `upload_file` and `list_snippets`.
+
+- **Off by default.** Turn on *Allow AI agents*, then share hosts one by one. **Read** allows listing, reading and downloading files. **Full** also allows running commands, writing and uploading.
+- **Permissions are re-read on every call.** Turning a host off takes effect immediately.
+- **No password prompts.** ssh runs in BatchMode, so shared hosts need key or agent login.
+- **Everything is logged.** Every call goes to `agent-log.jsonl` (commands and paths, never file contents) and shows up in the Agents view.
+
 ### Limits
 
 - Tunnels and Files run `ssh` without a terminal, so they need key or agent login. Install your key from the Keys view first.

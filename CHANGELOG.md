@@ -23,4 +23,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Two-pane SFTP file browser over the system ssh subsystem, with progress and drag-and-drop.
 - Session logging, Ctrl+click links, and auto-reconnect.
 - Encrypted folder sync of app data.
+- AI agent support: the `hostdeck mcp` MCP server (stdio) with per-host Read/Full access, off by default, and an activity log in the new Agents view.
 - App data moved to `hostdeck.json` in the app config folder (migrated automatically from the first version).
