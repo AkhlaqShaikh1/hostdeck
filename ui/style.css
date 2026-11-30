@@ -195,7 +195,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .dot.dead { background: var(--danger); }
 
 #stage { position: relative; min-height: 0; background: var(--bg); }
-#terms { position: absolute; inset: 0; }
+/* #terms sits above #welcome; it must not swallow clicks when no tab is showing */
+#terms { position: absolute; inset: 0; pointer-events: none; }
+#terms > .ws:not(.off) { pointer-events: auto; }
 
 /* a workspace (tab) holds 1-4 panes in a grid */
 .ws { position: absolute; inset: 0; display: grid; gap: 1px; background: var(--line); }

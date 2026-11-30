@@ -365,22 +365,16 @@ async function copyText(text, msg = 'Copied') {
 // ================= workspaces (tabs) and panes =================
 const tabs = [];              // workspaces, in tab order
 const bySession = new Map();  // backend session id -> pane
-const pending = new Map();    // output that arrived before the spawn call returned
+const earlyExit = new Map();  // exit codes that arrived before the spawn call returned
 let active = null;            // active workspace
 let seq = 0;
 const MAX_PANES = 4;
 
-listen('pty-data', ({ payload: { id, data } }) => {
-  const bytes = new Uint8Array(data);
-  const p = bySession.get(id);
-  if (!p) return void (pending.get(id) ?? pending.set(id, []).get(id)).push(bytes);
-  p.term.write(bytes);
-  if (p.state === 'connecting') setState(p, 'live');
-});
+listen('pty-exit', ({ payload }) => onExit(payload));
 
-listen('pty-exit', ({ payload: { id, code } }) => {
+function onExit({ id, code }) {
   const p = bySession.get(id);
-  if (!p) return;
+  if (!p) return void earlyExit.set(id, code);
   bySession.delete(id);
   p.session = null;
   p.code = code;
@@ -389,7 +383,7 @@ listen('pty-exit', ({ payload: { id, code } }) => {
   if (p.kind === 'tool') { p.term.write('\r\n\x1b[90m[done — press any key to close]\x1b[0m\r\n'); loadKeys(); return; }
   maybeAutoReconnect(p) || showEnded(p);
   renderHosts();
-});
+}
 
 function themeFor(name) {
   const { name: _, ...theme } = THEMES[name] ?? THEMES.midnight;
@@ -441,6 +435,13 @@ function addPane(ws, spec) {
   ws.panes.push(pane);
   ws.el.append(el);
   term.open(el);
+  // GPU renderer: far faster than the DOM renderer for busy output (htop, logs, vim).
+  // Browsers cap live WebGL contexts, so fall back to the DOM renderer if one is lost.
+  try {
+    const gl = new WebglAddon.WebglAddon();
+    gl.onContextLoss(() => gl.dispose());
+    term.loadAddon(gl);
+  } catch { /* WebGL unavailable: DOM renderer */ }
   layout(ws);
 
   search.onDidChangeResults(({ resultIndex, resultCount }) => {
@@ -497,15 +498,20 @@ async function start(pane) {
   setState(pane, 'connecting');
   pane.started = Date.now();
   pane.fit.fit();
-  const size = { cols: pane.term.cols, rows: pane.term.rows };
+  // Output arrives as raw bytes on a channel owned by this pane: no JSON, no global event fan-out.
+  const onData = new window.__TAURI__.core.Channel();
+  onData.onmessage = (buf) => {
+    pane.term.write(new Uint8Array(buf)); // ArrayBuffer (raw) or number[] both work
+    if (pane.state === 'connecting') setState(pane, 'live');
+  };
+  const args = { cols: pane.term.cols, rows: pane.term.rows, onData };
   try {
-    const id = pane.kind === 'ssh' ? await invoke('open_session', { alias: pane.alias, ...size })
-      : pane.kind === 'local' ? await invoke('open_local', size)
-      : await invoke(pane.cmd, { ...pane.args, ...size });
+    const id = pane.kind === 'ssh' ? await invoke('open_session', { alias: pane.alias, ...args })
+      : pane.kind === 'local' ? await invoke('open_local', args)
+      : await invoke(pane.cmd, { ...pane.args, ...args });
     pane.session = id;
     bySession.set(id, pane);
-    for (const b of pending.get(id) ?? []) { pane.term.write(b); setState(pane, 'live'); }
-    pending.delete(id);
+    if (earlyExit.has(id)) { const code = earlyExit.get(id); earlyExit.delete(id); onExit({ id, code }); }
   } catch (e) {
     pane.term.write(`\x1b[31m${e}\x1b[0m\r\n`);
     pane.code = -1;

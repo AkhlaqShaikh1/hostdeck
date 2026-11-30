@@ -1,5 +1,6 @@
 //! Terminal sessions: a child process (ssh, a local shell, ssh-keygen…) in a PTY,
-//! with output streamed to the UI as events and optionally logged to a file.
+//! with output streamed to the UI as raw bytes over a per-session IPC channel (no JSON
+//! encoding of terminal data) and optionally logged to a file.
 use crate::sshconfig;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
@@ -13,7 +14,10 @@ use std::{
         Arc, Mutex,
     },
 };
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{
+    ipc::{Channel, InvokeResponseBody},
+    AppHandle, Emitter, Manager, State,
+};
 
 type Log = Arc<Mutex<Option<File>>>;
 
@@ -28,12 +32,6 @@ struct Session {
 pub struct Sessions {
     map: Mutex<HashMap<u32, Session>>,
     next: AtomicU32,
-}
-
-#[derive(Serialize, Clone)]
-struct Data {
-    id: u32,
-    data: Vec<u8>,
 }
 
 #[derive(Serialize, Clone)]
@@ -61,6 +59,7 @@ fn spawn(
     mut cmd: CommandBuilder,
     cols: u16,
     rows: u16,
+    out: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
     cmd.env("TERM", "xterm-256color");
     let pair = native_pty_system().openpty(size(cols, rows)).map_err(err)?;
@@ -82,20 +81,18 @@ fn spawn(
         },
     );
 
-    let out = app.clone();
     std::thread::spawn(move || {
-        let mut buf = [0u8; 16384];
+        let mut buf = vec![0u8; 64 * 1024];
         while let Ok(n @ 1..) = reader.read(&mut buf) {
             if let Some(f) = log.lock().unwrap().as_mut() {
                 let _ = f.write_all(&buf[..n]);
             }
-            let _ = out.emit(
-                "pty-data",
-                Data {
-                    id,
-                    data: buf[..n].to_vec(),
-                },
-            );
+            if out
+                .send(InvokeResponseBody::Raw(buf[..n].to_vec()))
+                .is_err()
+            {
+                break; // window gone
+            }
         }
     });
     // ConPTY readers don't hit EOF on child exit, so the exit is detected here and the PTY dropped.
@@ -114,10 +111,11 @@ pub fn open_session(
     alias: String,
     cols: u16,
     rows: u16,
+    on_data: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
     let mut cmd = CommandBuilder::new("ssh");
     cmd.args(["--", &alias]); // `--` so an alias can never be read as an ssh option
-    spawn(app, &state, cmd, cols, rows)
+    spawn(app, &state, cmd, cols, rows, on_data)
 }
 
 /// The user's own shell, for local work next to remote tabs.
@@ -127,6 +125,7 @@ pub fn open_local(
     state: State<'_, Sessions>,
     cols: u16,
     rows: u16,
+    on_data: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
     let mut cmd = if cfg!(windows) {
         let mut c = CommandBuilder::new("powershell.exe");
@@ -139,7 +138,7 @@ pub fn open_local(
         c
     };
     cmd.cwd(sshconfig::home());
-    spawn(app, &state, cmd, cols, rows)
+    spawn(app, &state, cmd, cols, rows, on_data)
 }
 
 fn safe_key_name(name: &str) -> Result<(), String> {
@@ -161,6 +160,7 @@ pub fn keygen_session(
     comment: String,
     cols: u16,
     rows: u16,
+    on_data: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
     safe_key_name(&name)?;
     if comment.chars().any(char::is_control) || comment.len() > 120 {
@@ -174,7 +174,7 @@ pub fn keygen_session(
     let mut cmd = CommandBuilder::new("ssh-keygen");
     cmd.args(["-t", "ed25519", "-C", &comment, "-f"]);
     cmd.arg(&path);
-    spawn(app, &state, cmd, cols, rows)
+    spawn(app, &state, cmd, cols, rows, on_data)
 }
 
 /// Appends a public key to the server's authorized_keys (ssh-copy-id; emulated on Windows).
@@ -186,6 +186,7 @@ pub fn copy_id_session(
     key: String,
     cols: u16,
     rows: u16,
+    on_data: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
     if !sshconfig::is_safe_alias(&alias) {
         return Err("This alias can't be used here; rename it to letters, digits, . _ -".into());
@@ -214,7 +215,7 @@ pub fn copy_id_session(
         c.arg(&alias);
         c
     };
-    spawn(app, &state, cmd, cols, rows)
+    spawn(app, &state, cmd, cols, rows, on_data)
 }
 
 #[tauri::command]
