@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod pty;
+mod sftp;
 mod sshconfig;
 mod state;
+mod sync;
 mod tools;
 
 use sshconfig::Host;
@@ -37,8 +39,11 @@ fn paths(app: AppHandle) -> Result<serde_json::Value, String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(pty::Sessions::default())
         .manage(tools::Tunnels::default())
+        .manage(sftp::Sftps::default())
+        .manage(sync::SyncKey::default())
         .invoke_handler(tauri::generate_handler![
             list_hosts,
             save_host,
@@ -62,6 +67,23 @@ fn main() {
             tools::import_putty,
             tools::start_tunnel,
             tools::stop_tunnel,
+            sftp::sftp_open,
+            sftp::sftp_close,
+            sftp::sftp_list,
+            sftp::sftp_realpath,
+            sftp::sftp_mkdir,
+            sftp::sftp_rename,
+            sftp::sftp_remove,
+            sftp::sftp_download,
+            sftp::sftp_upload,
+            sftp::local_home,
+            sftp::local_list,
+            sftp::local_parent,
+            sftp::local_join,
+            sync::sync_unlock,
+            sync::sync_lock,
+            sync::sync_push,
+            sync::sync_pull,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hostdeck")
