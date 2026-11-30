@@ -1,8 +1,11 @@
 'use strict';
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
+const opener = window.__TAURI__.opener;
 
+// ================= helpers =================
 const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -23,13 +26,138 @@ const icon = (name, cls = 'i') => {
   svg.append(use);
   return svg;
 };
-
-// ---------- persistence (per-device UI prefs only; hosts live in ~/.ssh/config) ----------
-const store = {
-  get(k, d) { try { return JSON.parse(localStorage.getItem(`hostdeck.${k}`)) ?? d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(`hostdeck.${k}`, JSON.stringify(v)); } catch { /* private mode */ } },
+const uid = () => Math.random().toString(36).slice(2, 10);
+const hue = (s) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 360;
+const initials = (alias) => {
+  const parts = alias.split(/[-_.]/).filter(Boolean);
+  return (parts.length > 1 ? parts[0][0] + parts[1][0] : alias.slice(0, 2)) || '?';
+};
+const avatar = (alias) => h('span', { class: 'avatar', style: `--h:${hue(alias)}`, 'aria-hidden': 'true' }, initials(alias));
+const addr = (x) => `${x.user ? `${x.user}@` : ''}${x.hostName}${x.port && x.port !== '22' ? `:${x.port}` : ''}`;
+const relTime = (t) => {
+  const s = (Date.now() - t) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+};
+const duration = (ms) => {
+  const s = Math.floor(ms / 1000);
+  const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+  return (hh ? `${hh}:${String(mm).padStart(2, '0')}` : `${mm}`) + `:${String(ss).padStart(2, '0')}`;
 };
 
+function toast(msg, kind = 'ok', action) {
+  const el = h('div', { class: `toast ${kind}`, role: 'status' },
+    icon(kind === 'error' ? 'warning-circle' : 'check-circle'), h('span', {}, msg),
+    action ? h('button', { class: 'toast-act', onclick: () => { action.run(); el.remove(); } }, action.label) : null);
+  $('#toasts').append(el);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 180); }, kind === 'error' ? 6000 : action ? 5000 : 2600);
+}
+
+function confirmDialog(title, body, okLabel = 'Delete') {
+  const d = $('#confirm');
+  $('#confirm-title').textContent = title;
+  $('#confirm-body').textContent = body;
+  $('#confirm-ok').textContent = okLabel;
+  d.showModal();
+  return new Promise((resolve) => {
+    const ok = () => { d.removeEventListener('close', cancel); d.close(); resolve(true); };
+    const cancel = () => { $('#confirm-ok').removeEventListener('click', ok); resolve(false); };
+    $('#confirm-ok').addEventListener('click', ok, { once: true });
+    d.addEventListener('close', cancel, { once: true });
+    $('#confirm-ok').focus();
+  });
+}
+
+for (const btn of $$('[data-close]')) btn.addEventListener('click', () => btn.closest('dialog').close());
+for (const d of $$('dialog')) d.addEventListener('mousedown', (e) => { if (e.target === d) d.close(); });
+
+// ---------- context menu ----------
+function openMenu(anchor, items, onClose) {
+  const m = $('#menu');
+  m.replaceChildren(...items.filter(Boolean).map((it) => it === '-' ? h('hr') : h('button', {
+    class: it.danger ? 'danger' : '', role: 'menuitem',
+    onclick: () => { closeMenu(); it.run(); },
+  }, icon(it.icon), it.label, it.keys ? h('kbd', {}, it.keys) : null)));
+  m.hidden = false;
+  const isEl = anchor instanceof Element;
+  const r = isEl ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
+  const x = isEl ? r.right - m.offsetWidth : r.left;
+  let y = r.bottom + 4;
+  if (y + m.offsetHeight > innerHeight - 8) y = r.top - m.offsetHeight - 4;
+  m.style.left = `${Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8))}px`;
+  m.style.top = `${Math.max(8, y)}px`;
+  m._onClose = onClose;
+  m.querySelector('button')?.focus();
+}
+function closeMenu() {
+  const m = $('#menu');
+  if (m.hidden) return;
+  m.hidden = true;
+  m._onClose?.();
+}
+document.addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) closeMenu(); });
+
+// ---------- mini form dialog ----------
+// fields: [{ name, label, type: 'text'|'textarea'|'select'|'check'|'seg', options, value, placeholder, help, span }]
+function miniForm({ title, sub = '', ok = 'Save', fields, submit }) {
+  $('#mini-title').textContent = title;
+  $('#mini-sub').textContent = sub;
+  $('#mini-ok').textContent = ok;
+  $('#mini-error').textContent = '';
+  const box = $('#mini-fields');
+  box.replaceChildren(...fields.map((f) => {
+    const id = `m-${f.name}`;
+    let input;
+    if (f.type === 'textarea') input = h('textarea', { id, name: f.name, rows: f.rows ?? 3, spellcheck: 'false', placeholder: f.placeholder ?? '' });
+    else if (f.type === 'select') input = h('select', { id, name: f.name }, ...f.options.map(([v, l]) => h('option', { value: v }, l)));
+    else if (f.type === 'check') {
+      return h('label', { class: 'field span-2 check' }, h('input', { type: 'checkbox', id, name: f.name, checked: !!f.value }), h('span', {}, f.label));
+    } else if (f.type === 'seg') {
+      const seg = h('div', { class: 'seg', role: 'radiogroup', 'data-name': f.name },
+        ...f.options.map(([v, l]) => h('button', { type: 'button', role: 'radio', 'data-v': v, 'aria-checked': String(v === f.value) }, l)));
+      seg.addEventListener('click', (e) => {
+        const b = e.target.closest('button');
+        if (b) for (const x of seg.children) x.setAttribute('aria-checked', String(x === b));
+      });
+      return h('div', { class: `field ${f.span === 1 ? '' : 'span-2'}` }, h('label', {}, f.label), seg);
+    } else input = h('input', { id, name: f.name, autocomplete: 'off', spellcheck: 'false', placeholder: f.placeholder ?? '' });
+    if (f.type !== 'select' || f.value != null) input.value = f.value ?? '';
+    return h('div', { class: `field ${f.span === 1 ? '' : 'span-2'}` },
+      h('label', { for: id }, f.label), input,
+      f.help ? h('small', { class: 'help' }, f.help) : null);
+  }));
+  const d = $('#mini');
+  d.showModal();
+  box.querySelector('input,textarea,select')?.focus();
+  return new Promise((resolve) => {
+    const form = $('#mini-form');
+    const onSubmit = async (e) => {
+      e.preventDefault();
+      const values = {};
+      for (const f of fields) {
+        if (f.type === 'check') values[f.name] = form.elements[f.name].checked;
+        else if (f.type === 'seg') values[f.name] = $(`[data-name="${f.name}"] [aria-checked="true"]`, form)?.dataset.v ?? '';
+        else values[f.name] = form.elements[f.name].value.trim();
+      }
+      try {
+        const out = await submit(values);
+        cleanup();
+        d.close();
+        resolve(out ?? values);
+      } catch (err) {
+        $('#mini-error').textContent = String(err?.message ?? err);
+      }
+    };
+    const onClose = () => { cleanup(); resolve(null); };
+    const cleanup = () => { form.removeEventListener('submit', onSubmit); d.removeEventListener('close', onClose); };
+    form.addEventListener('submit', onSubmit);
+    d.addEventListener('close', onClose, { once: true });
+  });
+}
+
+// ================= app state (hostdeck.json via backend) =================
 const THEMES = {
   midnight: {
     name: 'Midnight', background: '#0c0c0e', foreground: '#e4e4e7', cursor: '#3ecf8e', cursorAccent: '#0c0c0e',
@@ -57,125 +185,61 @@ const THEMES = {
   },
 };
 
-const settings = Object.assign(
-  { theme: 'midnight', fontSize: 14, cursorStyle: 'block', cursorBlink: true, copyOnSelect: false, rightClickPaste: true },
-  store.get('settings', {}),
-);
-const meta = Object.assign({ fav: [], recent: {} }, store.get('meta', {})); // recent: alias -> last connect ms
-const saveMeta = () => store.set('meta', meta);
-const saveSettings = () => store.set('settings', settings);
+const DEFAULTS = {
+  settings: { theme: 'midnight', fontSize: 14, cursorStyle: 'block', cursorBlink: true, copyOnSelect: false, rightClickPaste: true, autoReconnect: true },
+  fav: [], recent: {}, snippets: [], tunnels: [], collapsedGroups: [], sidebarCollapsed: false, view: 'hosts',
+};
+let S = structuredClone(DEFAULTS);
+let saveTimer = null;
+function persist() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => invoke('save_state', { state: S }).catch((e) => toast(`Could not save settings: ${e}`, 'error')), 250);
+}
 
+async function loadState() {
+  let loaded = {};
+  try { loaded = await invoke('load_state'); } catch (e) { toast(String(e), 'error'); }
+  if (!Object.keys(loaded).length) loaded = migrateLocalStorage();
+  S = { ...structuredClone(DEFAULTS), ...loaded, settings: { ...DEFAULTS.settings, ...loaded.settings } };
+}
+
+// One-time import of prefs from the first version, which used localStorage.
+function migrateLocalStorage() {
+  const get = (k) => { try { return JSON.parse(localStorage.getItem(`hostdeck.${k}`)); } catch { return null; } };
+  const meta = get('meta') ?? {};
+  const out = { settings: get('settings') ?? {}, fav: meta.fav ?? [], recent: meta.recent ?? {}, sidebarCollapsed: !!get('sidebarCollapsed') };
+  if (get('settings') || get('meta')) persist();
+  return out;
+}
+
+// ================= hosts =================
 let hosts = [];
 let hostsLoaded = false;
-const tabs = [];           // ordered tab objects
-const bySession = new Map(); // backend session id -> tab
-const pending = new Map();   // output that arrived before open_session returned
-let active = null;
-let tabSeq = 0;
-
-// ---------- helpers ----------
-const hue = (s) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 360;
-const initials = (alias) => {
-  const parts = alias.split(/[-_.]/).filter(Boolean);
-  return (parts.length > 1 ? parts[0][0] + parts[1][0] : alias.slice(0, 2)) || '?';
-};
-const avatar = (alias) => h('span', { class: 'avatar', style: `--h:${hue(alias)}`, 'aria-hidden': 'true' }, initials(alias));
-const addr = (x) => `${x.user ? `${x.user}@` : ''}${x.hostName}${x.port && x.port !== '22' ? `:${x.port}` : ''}`;
 const findHost = (alias) => hosts.find((x) => x.alias === alias);
-const isFav = (alias) => meta.fav.includes(alias);
-const relTime = (t) => {
-  const s = (Date.now() - t) / 1000;
-  if (s < 60) return 'just now';
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
-};
-const duration = (ms) => {
-  const s = Math.floor(ms / 1000);
-  const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
-  return (hh ? `${hh}:${String(mm).padStart(2, '0')}` : `${mm}`) + `:${String(ss).padStart(2, '0')}`;
-};
+const isFav = (alias) => S.fav.includes(alias);
 
-function toast(msg, kind = 'ok') {
-  const el = h('div', { class: `toast ${kind}`, role: 'status' }, icon(kind === 'error' ? 'warning-circle' : 'check-circle'), h('span', {}, msg));
-  $('#toasts').append(el);
-  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 180); }, kind === 'error' ? 5000 : 2600);
-}
-
-function confirmDialog(title, body, okLabel = 'Delete') {
-  const d = $('#confirm');
-  $('#confirm-title').textContent = title;
-  $('#confirm-body').textContent = body;
-  $('#confirm-ok').textContent = okLabel;
-  d.showModal();
-  return new Promise((resolve) => {
-    const done = (v) => { d.close(); cleanup(); resolve(v); };
-    const ok = () => done(true);
-    const cancel = () => resolve(false);
-    const cleanup = () => { $('#confirm-ok').removeEventListener('click', ok); d.removeEventListener('close', cancel); };
-    $('#confirm-ok').addEventListener('click', ok);
-    d.addEventListener('close', cancel, { once: true });
-    $('#confirm-ok').focus();
-  });
-}
-
-for (const btn of document.querySelectorAll('[data-close]')) btn.addEventListener('click', () => btn.closest('dialog').close());
-// click on the backdrop closes a sheet
-for (const d of document.querySelectorAll('dialog')) {
-  d.addEventListener('mousedown', (e) => { if (e.target === d) d.close(); });
-}
-
-// ---------- context menu ----------
-function openMenu(anchor, items, onClose) {
-  const m = $('#menu');
-  m.replaceChildren(...items.map((it) => it === '-' ? h('hr') : h('button', {
-    class: it.danger ? 'danger' : '', role: 'menuitem',
-    onclick: () => { closeMenu(); it.run(); },
-  }, icon(it.icon), it.label)));
-  m.hidden = false;
-  const isEl = anchor instanceof Element;
-  const r = isEl ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
-  let x = isEl ? r.right - m.offsetWidth : r.left;
-  let y = r.bottom + 4;
-  if (y + m.offsetHeight > innerHeight - 8) y = r.top - m.offsetHeight - 4;
-  m.style.left = `${Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8))}px`;
-  m.style.top = `${Math.max(8, y)}px`;
-  m._onClose = onClose;
-  m.querySelector('button')?.focus();
-}
-function closeMenu() {
-  const m = $('#menu');
-  if (m.hidden) return;
-  m.hidden = true;
-  m._onClose?.();
-}
-document.addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) closeMenu(); });
-
-// ---------- host list ----------
 async function loadHosts() {
   try {
     hosts = await invoke('list_hosts');
-    $('#side-empty').querySelector('p').textContent = 'No hosts yet.';
+    $('#side-empty p').textContent = 'No hosts yet.';
   } catch (e) {
     hosts = [];
-    $('#side-empty').querySelector('p').textContent = `Could not read ~/.ssh/config: ${e}`;
+    $('#side-empty p').textContent = `Could not read ~/.ssh/config: ${e}`;
   }
   hostsLoaded = true;
-  // drop prefs for hosts that no longer exist
-  meta.fav = meta.fav.filter(findHost);
-  for (const a of Object.keys(meta.recent)) if (!findHost(a)) delete meta.recent[a];
-  saveMeta();
+  S.fav = S.fav.filter(findHost);
+  for (const a of Object.keys(S.recent)) if (!findHost(a)) delete S.recent[a];
+  persist();
   renderHosts();
 }
 
 function hostRow(x, i) {
-  const liveTab = tabs.some((t) => t.alias === x.alias && t.state !== 'dead');
+  const liveTab = tabs.some((ws) => ws.panes.some((p) => p.alias === x.alias && p.state !== 'dead'));
   const more = h('button', { class: 'icon-btn sm more', 'aria-label': `More actions for ${x.alias}`, title: 'More' }, icon('dots-three-vertical'));
   const fav = h('button', {
     class: `icon-btn sm fav${isFav(x.alias) ? ' on' : ''}`,
     'aria-label': isFav(x.alias) ? `Unfavorite ${x.alias}` : `Favorite ${x.alias}`,
-    'aria-pressed': String(isFav(x.alias)),
-    title: 'Favorite',
+    'aria-pressed': String(isFav(x.alias)), title: 'Favorite',
   }, icon(isFav(x.alias) ? 'star-fill' : 'star'));
   const li = h('li', {
     class: `host${liveTab ? ' live' : ''}`, tabindex: '0', style: `--i:${i}`,
@@ -186,13 +250,14 @@ function hostRow(x, i) {
   },
   avatar(x.alias),
   h('div', { class: 'host-info' },
-    h('div', { class: 'host-name' }, h('span', {}, x.alias), isFav(x.alias) ? icon('star-fill', 'i fav-mark') : null),
+    h('div', { class: 'host-name' }, h('span', {}, x.alias), isFav(x.alias) ? icon('star-fill', 'i fav-mark') : null,
+      x.proxyJump ? h('span', { class: 'tag', title: `via ${x.proxyJump}` }, 'jump') : null,
+      x.localForwards?.length || x.remoteForwards?.length ? h('span', { class: 'tag', title: 'Has port forwards' }, 'fwd') : null),
     h('div', { class: 'host-addr' }, addr(x))),
   h('div', { class: 'host-actions' }, fav, more));
+  for (const b of [fav, more]) b.addEventListener('dblclick', (e) => e.stopPropagation());
   fav.addEventListener('click', (e) => { e.stopPropagation(); toggleFav(x.alias); });
-  fav.addEventListener('dblclick', (e) => e.stopPropagation());
   more.addEventListener('click', (e) => { e.stopPropagation(); hostMenu(x, more, li); });
-  more.addEventListener('dblclick', (e) => e.stopPropagation());
   return li;
 }
 
@@ -200,7 +265,9 @@ function hostMenu(x, anchor, li) {
   li.classList.add('menu-open');
   openMenu(anchor, [
     { icon: 'plugs-connected', label: 'Connect', run: () => connect(x.alias) },
+    active && { icon: 'columns', label: 'Connect in split', run: () => split('row', { kind: 'ssh', alias: x.alias }) },
     { icon: 'copy', label: 'Copy ssh command', run: () => copyText(`ssh ${x.alias}`, 'Copied ssh command') },
+    { icon: 'key', label: 'Install a public key…', run: () => installKeyFlow(x.alias) },
     '-',
     { icon: 'pencil-simple', label: 'Edit', run: () => openForm(x) },
     { icon: 'copy', label: 'Duplicate', run: () => openForm({ ...x, alias: `${x.alias}-copy` }, true) },
@@ -211,42 +278,65 @@ function hostMenu(x, anchor, li) {
 
 function renderHosts() {
   const favs = hosts.filter((x) => isFav(x.alias));
-  const recents = hosts
-    .filter((x) => meta.recent[x.alias] && !isFav(x.alias))
-    .sort((a, b) => meta.recent[b.alias] - meta.recent[a.alias])
-    .slice(0, 5);
+  const recents = hosts.filter((x) => S.recent[x.alias] && !isFav(x.alias))
+    .sort((a, b) => S.recent[b.alias] - S.recent[a.alias]).slice(0, 5);
   $('#group-fav').hidden = !favs.length;
   $('#group-recent').hidden = !recents.length;
   $('#list-fav').replaceChildren(...favs.map(hostRow));
   $('#list-recent').replaceChildren(...recents.map(hostRow));
-  const all = [...hosts].sort((a, b) => a.alias.localeCompare(b.alias));
-  $('#list-all').replaceChildren(...all.map(hostRow));
-  $('#host-count').textContent = hosts.length || '';
+
+  // grouped "all hosts"
+  const groups = new Map();
+  for (const x of [...hosts].sort((a, b) => a.alias.localeCompare(b.alias))) {
+    const g = x.group || '';
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(x);
+  }
+  const names = [...groups.keys()].sort((a, b) => (a === '') - (b === '') || a.localeCompare(b));
+  $('#host-groups').replaceChildren(...names.map((g) => {
+    const list = groups.get(g);
+    const collapsed = S.collapsedGroups.includes(g);
+    const title = g || (names.length > 1 ? 'Ungrouped' : 'All hosts');
+    const head = h('button', {
+      class: 'group-head', 'aria-expanded': String(!collapsed),
+      onclick: () => {
+        S.collapsedGroups = collapsed ? S.collapsedGroups.filter((x) => x !== g) : [...S.collapsedGroups, g];
+        persist();
+        renderHosts();
+      },
+    }, icon(collapsed ? 'caret-right' : 'caret-down'), h('span', {}, title), h('span', { class: 'count' }, list.length));
+    return h('section', { class: 'host-group' }, head, collapsed ? null : h('ul', { class: 'host-list' }, ...list.map(hostRow)));
+  }));
   $('#side-empty').hidden = !hostsLoaded || hosts.length > 0;
+  for (const [id, values] of [
+    ['#group-options', [...new Set(hosts.map((x) => x.group).filter(Boolean))]],
+    ['#alias-options', hosts.map((x) => x.alias)],
+  ]) $(id).replaceChildren(...values.map((v) => h('option', { value: v })));
   renderWelcome();
+  updateStatus();
 }
 
 function renderWelcome() {
   const picks = [...hosts]
-    .sort((a, b) => (meta.recent[b.alias] ?? 0) - (meta.recent[a.alias] ?? 0) || isFav(b.alias) - isFav(a.alias))
+    .sort((a, b) => (S.recent[b.alias] ?? 0) - (S.recent[a.alias] ?? 0) || isFav(b.alias) - isFav(a.alias))
     .slice(0, 5);
   $('#quick-grid').replaceChildren(
     ...picks.map((x, i) => h('button', { class: 'quick', style: `--i:${i}`, onclick: () => connect(x.alias) },
       avatar(x.alias),
       h('span', { class: 'quick-meta' }, h('strong', {}, x.alias), h('small', {}, addr(x))),
-      meta.recent[x.alias] ? h('span', { class: 'when' }, relTime(meta.recent[x.alias])) : null)),
+      S.recent[x.alias] ? h('span', { class: 'when' }, relTime(S.recent[x.alias])) : null)),
     h('button', { class: 'quick add', style: `--i:${picks.length}`, onclick: () => openForm(null) }, icon('plus'), 'Add a host'),
   );
 }
 
 function toggleFav(alias) {
-  meta.fav = isFav(alias) ? meta.fav.filter((a) => a !== alias) : [...meta.fav, alias];
-  saveMeta();
+  S.fav = isFav(alias) ? S.fav.filter((a) => a !== alias) : [...S.fav, alias];
+  persist();
   renderHosts();
 }
 
 async function deleteHost(x) {
-  if (!await confirmDialog(`Delete ${x.alias}?`, `This removes the Host block from ~/.ssh/config. The previous file is kept as ~/.ssh/config.bak.`)) return;
+  if (!await confirmDialog(`Delete ${x.alias}?`, 'This removes the Host block from ~/.ssh/config. The previous file is kept as ~/.ssh/config.bak.')) return;
   try {
     await invoke('delete_host', { alias: x.alias });
     toast(`Deleted ${x.alias}`);
@@ -260,23 +350,32 @@ async function copyText(text, msg = 'Copied') {
   try { await navigator.clipboard.writeText(text); toast(msg); } catch { toast('Clipboard unavailable', 'error'); }
 }
 
-// ---------- sessions ----------
+// ================= workspaces (tabs) and panes =================
+const tabs = [];              // workspaces, in tab order
+const bySession = new Map();  // backend session id -> pane
+const pending = new Map();    // output that arrived before the spawn call returned
+let active = null;            // active workspace
+let seq = 0;
+const MAX_PANES = 4;
+
 listen('pty-data', ({ payload: { id, data } }) => {
   const bytes = new Uint8Array(data);
-  const t = bySession.get(id);
-  if (!t) return void (pending.get(id) ?? pending.set(id, []).get(id)).push(bytes);
-  t.term.write(bytes);
-  if (t.state === 'connecting') setState(t, 'live');
+  const p = bySession.get(id);
+  if (!p) return void (pending.get(id) ?? pending.set(id, []).get(id)).push(bytes);
+  p.term.write(bytes);
+  if (p.state === 'connecting') setState(p, 'live');
 });
 
 listen('pty-exit', ({ payload: { id, code } }) => {
-  const t = bySession.get(id);
-  if (!t) return;
+  const p = bySession.get(id);
+  if (!p) return;
   bySession.delete(id);
-  t.session = null;
-  t.code = code;
-  setState(t, 'dead');
-  showEnded(t);
+  p.session = null;
+  p.code = code;
+  p.log = null;
+  setState(p, 'dead');
+  if (p.kind === 'tool') { p.term.write('\r\n\x1b[90m[done — press any key to close]\x1b[0m\r\n'); loadKeys(); return; }
+  maybeAutoReconnect(p) || showEnded(p);
   renderHosts();
 });
 
@@ -285,142 +384,279 @@ function themeFor(name) {
   return theme;
 }
 
-function newTerminal() {
+function paneLabel(p) {
+  return p.kind === 'ssh' ? p.alias : p.kind === 'local' ? 'Local' : p.title;
+}
+
+function newWorkspace() {
+  const ws = { uid: ++seq, panes: [], focused: null, dir: 'row', broadcast: false, title: '', custom: false };
+  ws.el = h('div', { class: 'ws', 'data-n': '0' });
+  $('#terms').append(ws.el);
+  ws.dot = h('span', { class: 'dot connecting' });
+  ws.label = h('span', { class: 'tab-label' });
+  const close = h('button', { class: 'icon-btn', 'aria-label': 'Close tab', title: 'Close tab' }, icon('x'));
+  ws.tabEl = h('div', {
+    class: 'tab', role: 'tab', tabindex: '-1', draggable: 'true',
+    onclick: () => activate(ws),
+    onauxclick: (e) => { if (e.button === 1) closeWorkspace(ws); },
+    oncontextmenu: (e) => { e.preventDefault(); tabMenu(ws, { x: e.clientX, y: e.clientY }); },
+  }, ws.dot, h('span', { class: 'bcast-mark', title: 'Typing goes to all panes' }, icon('broadcast')), ws.label, close);
+  ws.label.addEventListener('dblclick', (e) => { e.stopPropagation(); renameTab(ws); });
+  close.addEventListener('click', (e) => { e.stopPropagation(); closeWorkspace(ws); });
+  wireDrag(ws);
+  $('#tabs').append(ws.tabEl);
+  tabs.push(ws);
+  return ws;
+}
+
+function addPane(ws, spec) {
+  if (ws.panes.length >= MAX_PANES) { toast(`A tab holds up to ${MAX_PANES} panes`, 'error'); return null; }
   const term = new Terminal({
     fontFamily: '"JetBrains Mono", "Cascadia Mono", "Ubuntu Mono", Consolas, monospace',
-    fontSize: settings.fontSize,
-    lineHeight: 1.15,
-    cursorBlink: settings.cursorBlink,
-    cursorStyle: settings.cursorStyle,
-    theme: themeFor(settings.theme),
-    scrollback: 10000,
-    allowProposedApi: true,
+    fontSize: S.settings.fontSize, lineHeight: 1.15,
+    cursorBlink: S.settings.cursorBlink, cursorStyle: S.settings.cursorStyle,
+    theme: themeFor(S.settings.theme), scrollback: 10000, allowProposedApi: true,
   });
   const fit = new FitAddon.FitAddon();
   const search = new SearchAddon.SearchAddon();
   term.loadAddon(fit);
   term.loadAddon(search);
+  term.loadAddon(new WebLinksAddon.WebLinksAddon((e, uri) => {
+    if (!(e.ctrlKey || e.metaKey)) return toast('Ctrl+click to open links');
+    opener.openUrl(uri).catch((err) => toast(String(err), 'error'));
+  }));
+  const el = h('div', { class: 'pane', style: `background:${THEMES[S.settings.theme].background}` });
+  const pane = { id: uid(), ws, ...spec, term, fit, search, el, state: 'connecting', session: null, started: Date.now(), code: null, log: null, retries: 0 };
+  ws.panes.push(pane);
+  ws.el.append(el);
+  term.open(el);
+  layout(ws);
+
   search.onDidChangeResults(({ resultIndex, resultCount }) => {
-    if (active?.search === search) $('#find-count').textContent = resultCount ? `${resultIndex + 1}/${resultCount}` : 'none';
+    if (focusedPane()?.search === search) $('#find-count').textContent = resultCount ? `${resultIndex + 1}/${resultCount}` : 'none';
   });
-  return { term, fit, search };
-}
-
-function connect(alias) {
-  if (!findHost(alias)) return toast(`Unknown host ${alias}`, 'error');
-  const { term, fit, search } = newTerminal();
-  const pane = h('div', { class: 'pane', style: `background:${THEMES[settings.theme].background}` });
-  $('#terms').append(pane);
-  term.open(pane);
-
-  const tab = { uid: ++tabSeq, alias, term, fit, search, pane, state: 'connecting', session: null, started: Date.now(), code: null };
-  const dot = h('span', { class: 'dot connecting' });
-  const close = h('button', { class: 'icon-btn', 'aria-label': `Close ${alias}`, title: 'Close  Ctrl+Shift+W' }, icon('x'));
-  tab.el = h('div', {
-    class: 'tab', role: 'tab', tabindex: '-1', title: addr(findHost(alias)),
-    onclick: () => activate(tab),
-    onauxclick: (e) => { if (e.button === 1) closeTab(tab); },
-  }, dot, h('span', { class: 'tab-label' }, alias), close);
-  tab.dot = dot;
-  close.addEventListener('click', (e) => { e.stopPropagation(); closeTab(tab); });
-  $('#tabs').append(tab.el);
-  tabs.push(tab);
-
   term.onData((data) => {
-    if (tab.session === null) {
-      if (tab.state === 'dead' && (data === '\r' || data === 'r')) reconnect(tab);
+    if (pane.session === null) {
+      if (pane.state === 'dead') {
+        if (pane.kind === 'tool') closePane(pane);
+        else if (data === '\r' || data === 'r') reconnect(pane);
+      }
       return;
     }
-    invoke('write_session', { id: tab.session, data }).catch(() => {});
+    sendInput(pane, data);
   });
   term.onResize(({ cols, rows }) => {
-    if (tab.session !== null) invoke('resize_session', { id: tab.session, cols, rows });
-    if (tab === active) updateStatus();
+    if (pane.session !== null) invoke('resize_session', { id: pane.session, cols, rows });
+    if (pane === focusedPane()) updateStatus();
   });
   term.onSelectionChange(() => {
-    if (settings.copyOnSelect && term.hasSelection()) navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+    if (S.settings.copyOnSelect && term.hasSelection()) navigator.clipboard.writeText(term.getSelection()).catch(() => {});
   });
-  pane.addEventListener('contextmenu', (e) => {
-    if (!settings.rightClickPaste) return;
+  term.textarea?.addEventListener('focus', () => focusPane(pane, false));
+  el.addEventListener('mousedown', () => focusPane(pane, false));
+  el.addEventListener('contextmenu', (e) => {
+    if (!S.settings.rightClickPaste) return;
     e.preventDefault();
-    if (term.hasSelection()) { navigator.clipboard.writeText(term.getSelection()); term.clearSelection(); } else pasteInto(tab);
+    if (term.hasSelection()) { navigator.clipboard.writeText(term.getSelection()); term.clearSelection(); } else pasteInto(pane);
   });
 
-  meta.recent[alias] = Date.now();
-  saveMeta();
-  activate(tab);
-  start(tab);
+  if (pane.kind === 'ssh') { S.recent[pane.alias] = Date.now(); persist(); }
+  focusPane(pane);
+  start(pane);
   renderHosts();
+  return pane;
 }
 
-async function start(tab) {
-  setState(tab, 'connecting');
-  tab.started = Date.now();
-  tab.fit.fit();
+// Input typed into one pane goes to every pane of the tab while broadcast is on.
+function sendInput(pane, data) {
+  const targets = pane.ws.broadcast ? pane.ws.panes.filter((p) => p.session !== null) : [pane];
+  for (const p of targets) invoke('write_session', { id: p.session, data }).catch(() => {});
+}
+
+async function start(pane) {
+  setState(pane, 'connecting');
+  pane.started = Date.now();
+  pane.fit.fit();
+  const size = { cols: pane.term.cols, rows: pane.term.rows };
   try {
-    const id = await invoke('open_session', { alias: tab.alias, cols: tab.term.cols, rows: tab.term.rows });
-    tab.session = id;
-    bySession.set(id, tab);
-    for (const b of pending.get(id) ?? []) { tab.term.write(b); setState(tab, 'live'); }
+    const id = pane.kind === 'ssh' ? await invoke('open_session', { alias: pane.alias, ...size })
+      : pane.kind === 'local' ? await invoke('open_local', size)
+      : await invoke(pane.cmd, { ...pane.args, ...size });
+    pane.session = id;
+    bySession.set(id, pane);
+    for (const b of pending.get(id) ?? []) { pane.term.write(b); setState(pane, 'live'); }
     pending.delete(id);
   } catch (e) {
-    tab.term.write(`\x1b[31mCould not start ssh: ${e}\x1b[0m\r\n`);
-    tab.code = -1;
-    setState(tab, 'dead');
-    showEnded(tab);
+    pane.term.write(`\x1b[31m${e}\x1b[0m\r\n`);
+    pane.code = -1;
+    setState(pane, 'dead');
+    if (pane.kind !== 'tool') showEnded(pane);
   }
 }
 
-function reconnect(tab) {
-  if (tab.state !== 'dead') return;
-  tab.endedEl?.remove();
-  tab.endedEl = null;
-  tab.term.write(`\r\n\x1b[90m── reconnecting to ${tab.alias} ──\x1b[0m\r\n`);
-  start(tab);
-  tab.term.focus();
+function connect(alias, opts = {}) {
+  if (!findHost(alias)) return toast(`Unknown host ${alias}`, 'error');
+  const ws = newWorkspace();
+  addPane(ws, { kind: 'ssh', alias });
+  activate(ws);
+  return ws;
 }
 
-function setState(tab, state) {
-  tab.state = state;
-  tab.dot.className = `dot ${state}`;
-  tab.el.dataset.state = state;
-  if (tab === active) updateStatus();
+function openLocal() {
+  const ws = newWorkspace();
+  addPane(ws, { kind: 'local' });
+  activate(ws);
 }
 
-function showEnded(tab) {
-  tab.endedEl?.remove();
-  const why = tab.code === 0 ? 'Session ended' : tab.code === 255 ? 'Connection failed or dropped' : 'Session ended with an error';
-  tab.endedEl = h('div', { class: 'ended', role: 'status' },
+function openTool(title, cmd, args) {
+  const ws = newWorkspace();
+  addPane(ws, { kind: 'tool', title, cmd, args });
+  activate(ws);
+}
+
+function split(dir, spec) {
+  const ws = active;
+  if (!ws) return;
+  const from = focusedPane();
+  spec ??= from?.kind === 'ssh' ? { kind: 'ssh', alias: from.alias } : { kind: 'local' };
+  if (ws.panes.length === 1) ws.dir = dir;
+  addPane(ws, spec);
+  activate(ws);
+}
+
+function layout(ws) {
+  ws.el.dataset.n = ws.panes.length;
+  ws.el.dataset.dir = ws.dir;
+  ws.panes.forEach((p, i) => { p.el.style.gridArea = `p${i}`; });
+  requestAnimationFrame(() => ws.panes.forEach((p) => p.fit.fit()));
+}
+
+const focusedPane = () => active?.focused ?? null;
+
+function focusPane(pane, moveFocus = true) {
+  const ws = pane.ws;
+  ws.focused = pane;
+  for (const p of ws.panes) p.el.classList.toggle('focused', p === pane && ws.panes.length > 1);
+  if (moveFocus) pane.term.focus();
+  updateTab(ws);
+  if (ws === active) updateStatus();
+}
+
+function cyclePane(dir) {
+  const ws = active;
+  if (!ws || ws.panes.length < 2) return;
+  const i = ws.panes.indexOf(ws.focused);
+  focusPane(ws.panes[(i + dir + ws.panes.length) % ws.panes.length]);
+}
+
+function setState(pane, state) {
+  pane.state = state;
+  pane.el.dataset.state = state;
+  if (state === 'live' && Date.now() - pane.started > 10000) pane.retries = 0;
+  updateTab(pane.ws);
+  if (pane.ws === active) updateStatus();
+}
+
+function updateTab(ws) {
+  const p = ws.focused;
+  if (!p) return;
+  ws.dot.className = `dot ${p.state}`;
+  ws.label.textContent = ws.custom ? ws.title : ws.panes.length > 1 ? `${paneLabel(p)} +${ws.panes.length - 1}` : paneLabel(p);
+  ws.tabEl.title = p.kind === 'ssh' && findHost(p.alias) ? addr(findHost(p.alias)) : paneLabel(p);
+  ws.tabEl.classList.toggle('bcast', ws.broadcast);
+  ws.el.classList.toggle('bcast', ws.broadcast);
+}
+
+function showEnded(pane) {
+  pane.endedEl?.remove();
+  const why = pane.code === 0 ? 'Session ended' : pane.code === 255 ? 'Connection failed or dropped' : 'Session ended with an error';
+  pane.endedEl = h('div', { class: 'ended', role: 'status' },
     icon('warning-circle'),
-    h('div', { class: 'ended-text' }, h('strong', {}, why), h('small', {}, `ssh exited with code ${tab.code}`)),
-    h('button', { class: 'btn', onclick: () => closeTab(tab) }, 'Close'),
-    h('button', { class: 'btn btn-primary', onclick: () => reconnect(tab) }, icon('arrow-clockwise'), 'Reconnect'));
-  tab.pane.append(tab.endedEl);
+    h('div', { class: 'ended-text' }, h('strong', {}, why), h('small', {}, pane.kind === 'ssh' ? `ssh exited with code ${pane.code}` : `exit code ${pane.code}`)),
+    h('button', { class: 'btn', onclick: () => closePane(pane) }, 'Close'),
+    h('button', { class: 'btn btn-primary', onclick: () => reconnect(pane) }, icon('arrow-clockwise'), pane.kind === 'ssh' ? 'Reconnect' : 'Restart'));
+  pane.el.append(pane.endedEl);
 }
 
-function activate(tab) {
-  if (!tab) return;
-  active = tab;
+// Retry after a network drop (exit 255) of a session that had been up, with a visible countdown.
+function maybeAutoReconnect(pane) {
+  if (!S.settings.autoReconnect || pane.kind !== 'ssh' || pane.code !== 255) return false;
+  if (Date.now() - pane.started < 5000 || pane.retries >= 5) return false;
+  pane.retries++;
+  let left = 5;
+  const text = h('small', {}, '');
+  const tick = () => { text.textContent = `Reconnecting in ${left}s (attempt ${pane.retries} of 5)`; };
+  tick();
+  pane.endedEl?.remove();
+  pane.endedEl = h('div', { class: 'ended', role: 'status' },
+    icon('arrow-clockwise'),
+    h('div', { class: 'ended-text' }, h('strong', {}, 'Connection dropped'), text),
+    h('button', { class: 'btn', onclick: () => { clearInterval(pane.timer); showEnded(pane); } }, 'Cancel'),
+    h('button', { class: 'btn btn-primary', onclick: () => { clearInterval(pane.timer); reconnect(pane); } }, 'Now'));
+  pane.el.append(pane.endedEl);
+  pane.timer = setInterval(() => {
+    left--;
+    if (left > 0) return tick();
+    clearInterval(pane.timer);
+    reconnect(pane);
+  }, 1000);
+  return true;
+}
+
+function reconnect(pane) {
+  if (pane.state !== 'dead') return;
+  clearInterval(pane.timer);
+  pane.endedEl?.remove();
+  pane.endedEl = null;
+  pane.term.write(`\r\n\x1b[90m── reconnecting ${paneLabel(pane)} ──\x1b[0m\r\n`);
+  start(pane);
+  pane.term.focus();
+}
+
+function activate(ws) {
+  if (!ws) return;
+  active = ws;
   for (const t of tabs) {
-    t.pane.classList.toggle('off', t !== tab);
-    t.el.classList.toggle('active', t === tab);
-    t.el.setAttribute('aria-selected', String(t === tab));
+    t.el.classList.toggle('off', t !== ws);
+    t.tabEl.classList.toggle('active', t === ws);
+    t.tabEl.setAttribute('aria-selected', String(t === ws));
   }
   $('#welcome').hidden = true;
-  tab.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  requestAnimationFrame(() => { tab.fit.fit(); tab.term.refresh(0, tab.term.rows - 1); tab.term.focus(); });
+  ws.tabEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  requestAnimationFrame(() => {
+    for (const p of ws.panes) { p.fit.fit(); p.term.refresh(0, p.term.rows - 1); }
+    ws.focused?.term.focus();
+  });
   updateStatus();
 }
 
-function closeTab(tab = active) {
-  if (!tab) return;
-  if (tab.session !== null) { invoke('close_session', { id: tab.session }); bySession.delete(tab.session); }
-  const i = tabs.indexOf(tab);
+function disposePane(p) {
+  clearInterval(p.timer);
+  if (p.session !== null) { invoke('close_session', { id: p.session }); bySession.delete(p.session); }
+  p.term.dispose();
+  p.el.remove();
+}
+
+function closePane(pane = focusedPane()) {
+  if (!pane) return;
+  const ws = pane.ws;
+  if (ws.panes.length === 1) return closeWorkspace(ws);
+  const i = ws.panes.indexOf(pane);
+  disposePane(pane);
+  ws.panes.splice(i, 1);
+  layout(ws);
+  focusPane(ws.panes[Math.min(i, ws.panes.length - 1)]);
+  renderHosts();
+}
+
+function closeWorkspace(ws = active) {
+  if (!ws) return;
+  ws.panes.forEach(disposePane);
+  const i = tabs.indexOf(ws);
   tabs.splice(i, 1);
-  tab.term.dispose();
-  tab.pane.remove();
-  tab.el.remove();
-  if (active === tab) {
+  ws.el.remove();
+  ws.tabEl.remove();
+  if (active === ws) {
     active = null;
     if (tabs.length) activate(tabs[Math.min(i, tabs.length - 1)]);
     else { $('#welcome').hidden = false; closeFind(); updateStatus(); }
@@ -433,53 +669,136 @@ function cycleTab(dir) {
   activate(tabs[(tabs.indexOf(active) + dir + tabs.length) % tabs.length]);
 }
 
-async function pasteInto(tab) {
+function renameTab(ws) {
+  const input = h('input', { class: 'tab-rename', value: ws.custom ? ws.title : ws.label.textContent, 'aria-label': 'Tab name' });
+  ws.label.replaceWith(input);
+  input.select();
+  const done = (save) => {
+    if (save) { ws.title = input.value.trim(); ws.custom = !!ws.title; }
+    input.replaceWith(ws.label);
+    updateTab(ws);
+  };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') done(true);
+    if (e.key === 'Escape') done(false);
+  });
+  input.addEventListener('blur', () => input.isConnected && done(true));
+}
+
+function wireDrag(ws) {
+  const el = ws.tabEl;
+  el.addEventListener('dragstart', (e) => { e.dataTransfer.effectAllowed = 'move'; el.classList.add('dragging'); wireDrag.dragging = ws; });
+  el.addEventListener('dragend', () => {
+    el.classList.remove('dragging');
+    wireDrag.dragging = null;
+    const order = $$('#tabs .tab');
+    tabs.sort((a, b) => order.indexOf(a.tabEl) - order.indexOf(b.tabEl));
+  });
+  el.addEventListener('dragover', (e) => {
+    const src = wireDrag.dragging;
+    if (!src || src === ws) return;
+    e.preventDefault();
+    const r = el.getBoundingClientRect();
+    el.parentNode.insertBefore(src.tabEl, e.clientX < r.left + r.width / 2 ? el : el.nextSibling);
+  });
+}
+
+function tabMenu(ws, at) {
+  activate(ws);
+  const p = ws.focused;
+  openMenu(at, [
+    { icon: 'text-t', label: 'Rename tab', run: () => renameTab(ws) },
+    { icon: 'columns', label: 'Split right', keys: 'Ctrl Shift E', run: () => split('row') },
+    { icon: 'rows', label: 'Split down', keys: 'Ctrl Shift O', run: () => split('col') },
+    ws.panes.length > 1 && { icon: 'broadcast', label: ws.broadcast ? 'Stop typing in all panes' : 'Type in all panes', keys: 'Ctrl Shift A', run: toggleBroadcast },
+    p?.session != null && { icon: 'record', label: p.log ? 'Stop logging' : 'Log output to file', run: () => toggleLog(p) },
+    p?.kind === 'ssh' && { icon: 'copy', label: 'Duplicate', keys: 'Ctrl Shift D', run: () => connect(p.alias) },
+    '-',
+    ws.panes.length > 1 && { icon: 'x', label: 'Close pane', run: () => closePane(p) },
+    { icon: 'x', label: 'Close tab', danger: true, run: () => closeWorkspace(ws) },
+  ]);
+}
+
+function toggleBroadcast() {
+  if (!active) return;
+  active.broadcast = !active.broadcast;
+  updateTab(active);
+  updateStatus();
+  toast(active.broadcast ? 'Typing goes to every pane in this tab' : 'Broadcast off');
+}
+
+async function toggleLog(p = focusedPane()) {
+  if (!p || p.session === null) return;
+  try {
+    if (p.log) {
+      await invoke('stop_log', { id: p.session });
+      toast('Logging stopped', 'ok', { label: 'Show file', run: () => opener.revealItemInDir(p.lastLog) });
+      p.log = null;
+    } else {
+      p.log = await invoke('start_log', { id: p.session, label: paneLabel(p) });
+      p.lastLog = p.log;
+      toast('Logging this session to a file', 'ok', { label: 'Show', run: () => opener.revealItemInDir(p.log) });
+    }
+  } catch (e) { toast(String(e), 'error'); }
+  updateStatus();
+}
+
+async function pasteInto(pane) {
   try {
     const text = await navigator.clipboard.readText();
-    if (text) tab.term.paste(text);
+    if (text) pane.term.paste(text);
   } catch { toast('Clipboard unavailable', 'error'); }
 }
 
 function updateStatus() {
-  const t = active;
+  const p = focusedPane();
   const label = $('#sb-host-text');
   const dot = $('#sb-host .dot');
-  if (!t) {
+  const running = [...tunnelRuns.values()].filter((r) => r.state === 'up').length;
+  $('#sb-tunnels').hidden = !running;
+  $('#sb-tunnels span').textContent = `${running} tunnel${running === 1 ? '' : 's'}`;
+  $('#sb-rec').hidden = !p?.log;
+  $('#sb-bcast').hidden = !active?.broadcast;
+  if (!p) {
     label.textContent = hosts.length ? `${hosts.length} host${hosts.length === 1 ? '' : 's'}` : 'No session';
     dot.className = 'dot';
     $('#sb-size').textContent = '';
     $('#sb-time').textContent = '';
     return;
   }
-  const x = findHost(t.alias);
-  label.textContent = x ? `${t.alias}  ·  ${addr(x)}` : t.alias;
-  dot.className = `dot ${t.state}`;
-  $('#sb-size').textContent = `${t.term.cols}×${t.term.rows}`;
-  $('#sb-time').textContent = t.state === 'live' ? duration(Date.now() - t.started)
-    : t.state === 'connecting' ? 'connecting…' : `exited ${t.code}`;
+  const x = p.kind === 'ssh' && findHost(p.alias);
+  label.textContent = x ? `${p.alias}  ·  ${addr(x)}` : paneLabel(p);
+  dot.className = `dot ${p.state}`;
+  $('#sb-size').textContent = `${p.term.cols}×${p.term.rows}`;
+  $('#sb-time').textContent = p.state === 'live' ? duration(Date.now() - p.started)
+    : p.state === 'connecting' ? 'connecting…' : `exited ${p.code}`;
 }
-setInterval(() => { if (active?.state === 'live') updateStatus(); }, 1000);
-new ResizeObserver(() => active?.fit.fit()).observe($('#terms'));
+setInterval(() => { if (focusedPane()?.state === 'live') updateStatus(); }, 1000);
+new ResizeObserver(() => active?.panes.forEach((p) => p.fit.fit())).observe($('#terms'));
+$('#sb-rec').addEventListener('click', () => { const p = focusedPane(); if (p?.log) opener.revealItemInDir(p.log); });
 
 // ---------- find ----------
 const findOpts = { decorations: { matchOverviewRuler: '#e0b14a', activeMatchColorOverviewRuler: '#3ecf8e', matchBackground: '#5a4a1e', activeMatchBackground: '#1f6b49' } };
 function openFind() {
-  if (!active) return;
+  const p = focusedPane();
+  if (!p) return;
   $('#findbar').hidden = false;
-  const sel = active.term.getSelection();
+  const sel = p.term.getSelection();
   if (sel && !sel.includes('\n')) $('#find-input').value = sel;
   $('#find-input').select();
   $('#find-input').focus();
 }
 function closeFind() {
   $('#findbar').hidden = true;
-  active?.search.clearDecorations();
-  active?.term.focus();
+  focusedPane()?.search.clearDecorations();
+  focusedPane()?.term.focus();
 }
 function find(dir) {
   const q = $('#find-input').value;
-  if (!active || !q) { $('#find-count').textContent = ''; return; }
-  const ok = dir < 0 ? active.search.findPrevious(q, findOpts) : active.search.findNext(q, findOpts);
+  const p = focusedPane();
+  if (!p || !q) { $('#find-count').textContent = ''; return; }
+  const ok = dir < 0 ? p.search.findPrevious(q, findOpts) : p.search.findNext(q, findOpts);
   if (!ok) $('#find-count').textContent = 'none';
 }
 $('#find-input').addEventListener('input', () => find(1));
@@ -491,29 +810,52 @@ $('#find-next').addEventListener('click', () => find(1));
 $('#find-prev').addEventListener('click', () => find(-1));
 $('#find-close').addEventListener('click', closeFind);
 
-// ---------- host form ----------
+// ================= host form =================
 const form = $('#form');
 let editing = null; // original alias, null = new
-const FIELDS = ['alias', 'hostName', 'user', 'port', 'identityFile'];
+const TEXT_FIELDS = ['alias', 'group', 'hostName', 'user', 'port', 'identityFile', 'proxyJump', 'serverAliveInterval'];
+const LIST_FIELDS = ['localForwards', 'remoteForwards'];
 
 function openForm(x, asNew = false) {
   editing = x && !asNew ? x.alias : null;
   $('#form-title').textContent = editing ? `Edit ${x.alias}` : asNew ? 'Duplicate host' : 'New host';
   $('#save').textContent = editing ? 'Save changes' : 'Add host';
-  for (const k of FIELDS) form.elements[k].value = x?.[k] ?? '';
+  $('#paste-row').hidden = !!editing;
+  $('#paste-ssh').value = '';
+  fillForm(x ?? {});
+  $('#advanced').open = !!(x?.proxyJump || x?.forwardAgent || x?.serverAliveInterval || x?.localForwards?.length || x?.remoteForwards?.length);
+  $('#form-dialog').showModal();
+  (editing ? form.elements.alias : $('#paste-ssh')).focus();
+}
+
+function fillForm(x) {
+  for (const k of TEXT_FIELDS) form.elements[k].value = x[k] ?? '';
+  for (const k of LIST_FIELDS) form.elements[k].value = (x[k] ?? []).join('\n');
+  for (const b of $('#f-agent').children) b.setAttribute('aria-checked', String(b.dataset.v === (x.forwardAgent ?? '')));
   clearErrors();
   renderPreview();
-  $('#form-dialog').showModal();
-  form.elements.alias.focus();
-  form.elements.alias.select();
 }
+$('#f-agent').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  for (const x of $('#f-agent').children) x.setAttribute('aria-checked', String(x === b));
+  renderPreview();
+});
 
 function clearErrors() {
   $('#form-error').textContent = '';
-  for (const f of form.querySelectorAll('.field')) f.classList.remove('invalid');
-  for (const e of form.querySelectorAll('.err')) e.textContent = '';
+  for (const f of $$('.field', form)) f.classList.remove('invalid');
+  for (const e of $$('.err', form)) e.textContent = '';
 }
 
+function formValues() {
+  const v = Object.fromEntries(TEXT_FIELDS.map((k) => [k, form.elements[k].value.trim()]));
+  for (const k of LIST_FIELDS) v[k] = form.elements[k].value.split('\n').map((s) => s.trim().replace(/\s+/g, ' ')).filter(Boolean);
+  v.forwardAgent = $('#f-agent [aria-checked="true"]')?.dataset.v ?? '';
+  return v;
+}
+
+const FWD = /^(\[?[\w.:*-]+\]?:)?\d{1,5} [\w.\[\]:-]+:\d{1,5}$/;
 // Mirrors backend validation for instant feedback; the backend still re-validates.
 function validate(v) {
   const errs = {};
@@ -522,31 +864,33 @@ function validate(v) {
   else if (hosts.some((x) => x.alias === v.alias && x.alias !== editing)) errs.alias = 'A host with this alias already exists.';
   if (!v.hostName) errs.hostName = 'Required.';
   if (v.port && !(/^\d+$/.test(v.port) && +v.port >= 1 && +v.port <= 65535)) errs.port = '1–65535.';
-  for (const k of FIELDS) if (/["\r\n]/.test(v[k])) errs[k] = 'No quotes or line breaks.';
+  if (/\s/.test(v.proxyJump)) errs.proxyJump = 'No spaces. Use commas for several hops.';
+  if (v.serverAliveInterval && !/^\d+$/.test(v.serverAliveInterval)) errs.serverAliveInterval = 'Seconds, e.g. 30.';
+  for (const k of LIST_FIELDS) if (v[k].some((f) => !FWD.test(f))) errs[k] = 'Each line: [bind:]port host:port';
+  for (const k of TEXT_FIELDS) if (/["\r\n]/.test(v[k])) errs[k] = 'No quotes or line breaks.';
   return errs;
-}
-
-function formValues() {
-  return Object.fromEntries(FIELDS.map((k) => [k, form.elements[k].value.trim()]));
 }
 
 function renderPreview() {
   const v = formValues();
-  const pre = $('#form-preview');
   const q = (s) => (/\s/.test(s) ? `"${s}"` : s);
-  const lines = [['Host', v.alias || '…'], ['HostName', v.hostName], ['User', v.user], ['Port', v.port], ['IdentityFile', v.identityFile]]
-    .filter(([, val], i) => i < 2 || val);
-  pre.replaceChildren(...lines.flatMap(([k, val], i) => [
-    i ? '\n    ' : '', h('span', { class: 'k' }, k), ` ${q(val || '…')}`,
-  ]));
+  const lines = [
+    v.group && ['#', `hostdeck: group=${v.group}`],
+    ['HostName', v.hostName || '…'], v.user && ['User', v.user], v.port && ['Port', v.port],
+    v.identityFile && ['IdentityFile', q(v.identityFile)], v.proxyJump && ['ProxyJump', v.proxyJump],
+    v.forwardAgent && ['ForwardAgent', v.forwardAgent], v.serverAliveInterval && ['ServerAliveInterval', v.serverAliveInterval],
+    ...v.localForwards.map((f) => ['LocalForward', f]), ...v.remoteForwards.map((f) => ['RemoteForward', f]),
+  ].filter(Boolean);
+  $('#form-preview').replaceChildren(h('span', { class: 'k' }, 'Host'), ` ${v.alias || '…'}`,
+    ...lines.flatMap(([k, val]) => ['\n    ', h('span', { class: k === '#' ? 'c' : 'k' }, k), ` ${val}`]));
 }
 
 form.addEventListener('input', (e) => {
   renderPreview();
   const field = e.target.closest('.field');
-  if (field?.classList.contains('invalid')) {
-    const errs = validate(formValues());
-    if (!errs[e.target.name]) { field.classList.remove('invalid'); $(`.err[data-for="${e.target.name}"]`, form).textContent = ''; }
+  if (field?.classList.contains('invalid') && !validate(formValues())[e.target.name]) {
+    field.classList.remove('invalid');
+    $(`.err[data-for="${e.target.name}"]`, form).textContent = '';
   }
 });
 
@@ -557,20 +901,22 @@ form.addEventListener('submit', async (e) => {
   const errs = validate(host);
   if (Object.keys(errs).length) {
     for (const [k, msg] of Object.entries(errs)) {
-      form.elements[k].closest('.field').classList.add('invalid');
+      form.elements[k]?.closest('.field')?.classList.add('invalid');
       const slot = $(`.err[data-for="${k}"]`, form);
       if (slot) slot.textContent = msg; else $('#form-error').textContent = msg;
+      if (LIST_FIELDS.includes(k) || ['proxyJump', 'serverAliveInterval'].includes(k)) $('#advanced').open = true;
     }
-    form.elements[Object.keys(errs)[0]].focus();
+    form.elements[Object.keys(errs)[0]]?.focus();
     return;
   }
   $('#save').disabled = true;
   try {
     await invoke('save_host', { original: editing, host });
     if (editing && editing !== host.alias) { // carry prefs over a rename
-      meta.fav = meta.fav.map((a) => (a === editing ? host.alias : a));
-      if (meta.recent[editing]) { meta.recent[host.alias] = meta.recent[editing]; delete meta.recent[editing]; }
-      saveMeta();
+      S.fav = S.fav.map((a) => (a === editing ? host.alias : a));
+      if (S.recent[editing]) { S.recent[host.alias] = S.recent[editing]; delete S.recent[editing]; }
+      for (const t of S.tunnels) if (t.alias === editing) t.alias = host.alias;
+      persist();
     }
     $('#form-dialog').close();
     toast(editing ? `Saved ${host.alias}` : `Added ${host.alias}`);
@@ -582,55 +928,398 @@ form.addEventListener('submit', async (e) => {
   }
 });
 
-// ---------- settings ----------
-function applySettings() {
-  for (const t of tabs) {
-    Object.assign(t.term.options, {
-      fontSize: settings.fontSize, cursorStyle: settings.cursorStyle, cursorBlink: settings.cursorBlink, theme: themeFor(settings.theme),
-    });
-    t.pane.style.background = THEMES[settings.theme].background;
-    t.fit.fit();
+// Parse `ssh -p 2222 -i key -J bastion user@host` (or ssh://user@host:port) into form values.
+function parseSshCommand(cmd) {
+  const tok = cmd.trim().split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, ''));
+  if (tok[0] === 'ssh') tok.shift();
+  const v = { localForwards: [], remoteForwards: [] };
+  const fwd = (s) => {
+    const parts = s.split(':');
+    return parts.length === 3 ? `${parts[0]} ${parts[1]}:${parts[2]}` : parts.length === 4 ? `${parts[0]}:${parts[1]} ${parts[2]}:${parts[3]}` : s;
+  };
+  let target = '';
+  for (let i = 0; i < tok.length; i++) {
+    const t = tok[i];
+    const next = () => tok[++i] ?? '';
+    if (t === '-p') v.port = next();
+    else if (t === '-i') v.identityFile = next();
+    else if (t === '-l') v.user = next();
+    else if (t === '-J') v.proxyJump = next();
+    else if (t === '-A') v.forwardAgent = 'yes';
+    else if (t === '-L') v.localForwards.push(fwd(next()));
+    else if (t === '-R') v.remoteForwards.push(fwd(next()));
+    else if (t === '-o') {
+      const [k, val] = next().split('=');
+      if (/^port$/i.test(k)) v.port = val;
+      if (/^user$/i.test(k)) v.user = val;
+      if (/^serveraliveinterval$/i.test(k)) v.serverAliveInterval = val;
+      if (/^proxyjump$/i.test(k)) v.proxyJump = val;
+    } else if (/^-[46ACKNTXYafgknqstvxy]+$/.test(t)) { /* flags without values */ }
+    else if (/^-[BbcDEeFIiLlmOoPpQRSWw]$/.test(t)) next();
+    else if (!t.startsWith('-') && !target) target = t;
   }
-  saveSettings();
+  const url = target.match(/^ssh:\/\/(?:([^@]+)@)?([^:/]+)(?::(\d+))?/);
+  if (url) { v.user ??= url[1]; v.hostName = url[2]; v.port ??= url[3]; }
+  else if (target.includes('@')) { [v.user, v.hostName] = [target.slice(0, target.lastIndexOf('@')), target.slice(target.lastIndexOf('@') + 1)]; }
+  else v.hostName = target;
+  if (!v.hostName) return null;
+  const base = /^\d+(\.\d+){3}$/.test(v.hostName) ? `host-${v.hostName.split('.').at(-1)}` : v.hostName.split('.')[0];
+  let alias = base.replace(/[^\w.-]/g, '-');
+  for (let n = 2; hosts.some((x) => x.alias === alias); n++) alias = `${base}-${n}`;
+  v.alias = alias;
+  if (v.port === '22') v.port = '';
+  return v;
+}
+$('#paste-fill').addEventListener('click', () => {
+  const v = parseSshCommand($('#paste-ssh').value);
+  if (!v) return toast('Could not find a host in that command', 'error');
+  fillForm({ ...formValues(), ...v, group: form.elements.group.value });
+  $('#advanced').open = !!(v.proxyJump || v.localForwards.length || v.remoteForwards.length || v.forwardAgent);
+  form.elements.alias.focus();
+  form.elements.alias.select();
+});
+$('#paste-ssh').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#paste-fill').click(); } });
+
+// ================= snippets =================
+function renderSnippets() {
+  $('#snippet-empty').hidden = S.snippets.length > 0;
+  $('#snippet-list').replaceChildren(...S.snippets.map((s, i) => {
+    const more = h('button', { class: 'icon-btn sm', 'aria-label': `Edit ${s.name}`, title: 'Edit' }, icon('pencil-simple'));
+    const li = h('li', {
+      class: 'item', tabindex: '0', style: `--i:${i}`, title: s.run ? 'Click to run' : 'Click to type (without Enter)',
+      onclick: () => runSnippet(s),
+      onkeydown: (e) => { if (e.key === 'Enter' && e.target === li) runSnippet(s); },
+      oncontextmenu: (e) => { e.preventDefault(); snippetMenu(s, { x: e.clientX, y: e.clientY }); },
+    },
+    h('span', { class: 'item-icon' }, icon(s.run ? 'play' : 'code')),
+    h('div', { class: 'item-main' }, h('div', { class: 'item-title' }, s.name), h('div', { class: 'item-sub mono' }, s.command.split('\n')[0])),
+    h('div', { class: 'item-actions' }, more));
+    more.addEventListener('click', (e) => { e.stopPropagation(); snippetMenu(s, more); });
+    return li;
+  }));
+}
+
+function snippetMenu(s, at) {
+  openMenu(at, [
+    { icon: 'play', label: 'Run in focused terminal', run: () => runSnippet(s) },
+    { icon: 'copy', label: 'Copy command', run: () => copyText(s.command) },
+    { icon: 'pencil-simple', label: 'Edit', run: () => editSnippet(s) },
+    '-',
+    { icon: 'trash', label: 'Delete', danger: true, run: async () => {
+      if (!await confirmDialog(`Delete snippet "${s.name}"?`, s.command)) return;
+      S.snippets = S.snippets.filter((x) => x !== s);
+      persist();
+      renderSnippets();
+    } },
+  ]);
+}
+
+async function editSnippet(s) {
+  await miniForm({
+    title: s ? 'Edit snippet' : 'New snippet',
+    sub: 'Sent to the focused terminal. With "Run", Enter is pressed after it.',
+    fields: [
+      { name: 'name', label: 'Name', value: s?.name, placeholder: 'Restart nginx' },
+      { name: 'command', label: 'Command', type: 'textarea', value: s?.command, placeholder: 'sudo systemctl restart nginx' },
+      { name: 'run', label: 'Run (press Enter after sending)', type: 'check', value: s?.run ?? true },
+    ],
+    submit: (v) => {
+      if (!v.name) throw new Error('Give it a name.');
+      if (!v.command) throw new Error('Enter a command.');
+      if (s) Object.assign(s, v); else S.snippets.push({ id: uid(), ...v });
+      persist();
+      renderSnippets();
+    },
+  });
+}
+
+function runSnippet(s) {
+  const p = focusedPane();
+  if (!p || p.session === null) return toast('Open a session first, then run the snippet', 'error');
+  const text = s.command.replace(/\r?\n/g, '\r') + (s.run ? '\r' : '');
+  sendInput(p, text);
+  p.term.focus();
+}
+$('#add-snippet').addEventListener('click', () => editSnippet(null));
+
+// ================= tunnels =================
+const tunnelRuns = new Map(); // saved tunnel id -> { backendId, state: 'up'|'starting'|'error', error }
+
+listen('tunnel-exit', ({ payload: { id, code, error } }) => {
+  for (const [tid, r] of tunnelRuns) {
+    if (r.backendId !== id) continue;
+    const t = S.tunnels.find((x) => x.id === tid);
+    if (r.stopping) tunnelRuns.delete(tid);
+    else {
+      tunnelRuns.set(tid, { state: 'error', error: error || `ssh exited with code ${code}` });
+      toast(`Tunnel ${t?.name ?? ''} stopped: ${error || `exit ${code}`}`, 'error');
+    }
+  }
+  renderTunnels();
+  updateStatus();
+});
+
+async function startTunnel(t) {
+  tunnelRuns.set(t.id, { state: 'starting' });
+  renderTunnels();
+  try {
+    const backendId = await invoke('start_tunnel', { alias: t.alias, kind: t.kind, spec: t.spec });
+    tunnelRuns.set(t.id, { backendId, state: 'up' });
+  } catch (e) {
+    tunnelRuns.set(t.id, { state: 'error', error: String(e) });
+  }
+  renderTunnels();
+  updateStatus();
+}
+
+function stopTunnel(t) {
+  const r = tunnelRuns.get(t.id);
+  if (r?.backendId == null) { tunnelRuns.delete(t.id); renderTunnels(); return; }
+  r.stopping = true;
+  invoke('stop_tunnel', { id: r.backendId });
+}
+
+function renderTunnels() {
+  $('#tunnel-empty').hidden = S.tunnels.length > 0;
+  $('#tunnel-list').replaceChildren(...S.tunnels.map((t, i) => {
+    const r = tunnelRuns.get(t.id);
+    const on = r && r.state !== 'error';
+    const sw = h('input', { type: 'checkbox', role: 'switch', 'aria-label': `Run ${t.name}`, checked: on });
+    sw.addEventListener('change', () => (sw.checked ? startTunnel(t) : stopTunnel(t)));
+    const [from, to] = t.spec.split(' ');
+    const li = h('li', {
+      class: `item tunnel ${r?.state ?? 'off'}`, style: `--i:${i}`,
+      oncontextmenu: (e) => { e.preventDefault(); tunnelMenu(t, { x: e.clientX, y: e.clientY }); },
+    },
+    h('span', { class: 'item-icon' }, icon('arrows-left-right')),
+    h('div', { class: 'item-main' },
+      h('div', { class: 'item-title' }, t.name, t.autostart ? h('span', { class: 'tag' }, 'auto') : null),
+      h('div', { class: 'item-sub mono' }, t.kind === 'local' ? `localhost:${from.split(':').at(-1)} → ${t.alias} → ${to}` : `${t.alias}:${from.split(':').at(-1)} → local ${to}`),
+      r?.state === 'error' ? h('div', { class: 'item-err' }, r.error) : null),
+    sw);
+    return li;
+  }));
+}
+
+function tunnelMenu(t, at) {
+  openMenu(at, [
+    { icon: 'pencil-simple', label: 'Edit', run: () => editTunnel(t) },
+    { icon: 'trash', label: 'Delete', danger: true, run: async () => {
+      if (!await confirmDialog(`Delete tunnel "${t.name}"?`, `${t.alias}: ${t.spec}`)) return;
+      stopTunnel(t);
+      S.tunnels = S.tunnels.filter((x) => x !== t);
+      persist();
+      renderTunnels();
+    } },
+  ]);
+}
+
+async function editTunnel(t) {
+  if (!hosts.length) return toast('Add a host first', 'error');
+  await miniForm({
+    title: t ? 'Edit tunnel' : 'New tunnel',
+    sub: 'Runs ssh -N in the background. Password logins are not supported here; use a key or agent.',
+    fields: [
+      { name: 'name', label: 'Name', value: t?.name, placeholder: 'Prod database' },
+      { name: 'alias', label: 'Through host', type: 'select', options: hosts.map((x) => [x.alias, x.alias]), value: t?.alias ?? hosts[0].alias, span: 1 },
+      { name: 'kind', label: 'Direction', type: 'seg', options: [['local', 'Local → remote'], ['remote', 'Remote → local']], value: t?.kind ?? 'local', span: 1 },
+      { name: 'spec', label: 'Forward', value: t?.spec, placeholder: '5432 localhost:5432', help: 'Local: localPort targetHost:targetPort (target as seen from the server). Remote: remotePort localHost:localPort.' },
+      { name: 'autostart', label: 'Start when Hostdeck opens', type: 'check', value: t?.autostart },
+    ],
+    submit: (v) => {
+      if (!v.name) throw new Error('Give it a name.');
+      v.spec = v.spec.replace(/\s+/g, ' ');
+      if (!FWD.test(v.spec)) throw new Error('Forward must look like: 5432 localhost:5432');
+      if (t) { const wasUp = tunnelRuns.has(t.id); Object.assign(t, v); if (wasUp) { stopTunnel(t); setTimeout(() => startTunnel(t), 300); } }
+      else S.tunnels.push({ id: uid(), ...v });
+      persist();
+      renderTunnels();
+    },
+  });
+}
+$('#add-tunnel').addEventListener('click', () => editTunnel(null));
+
+// ================= keys & known hosts =================
+let keys = [];
+let paths = {};
+
+async function loadKeys() {
+  try { keys = await invoke('list_keys'); } catch { keys = []; }
+  $('#key-empty').hidden = keys.length > 0;
+  $('#key-options').replaceChildren(...keys.filter((k) => k.hasPrivate).map((k) => h('option', { value: `~/.ssh/${k.name}` })));
+  $('#key-list').replaceChildren(...keys.map((k, i) => {
+    const more = h('button', { class: 'icon-btn sm', 'aria-label': `Actions for ${k.name}` }, icon('dots-three-vertical'));
+    const li = h('li', { class: 'item', style: `--i:${i}`, oncontextmenu: (e) => { e.preventDefault(); keyMenu(k, { x: e.clientX, y: e.clientY }); } },
+      h('span', { class: 'item-icon' }, icon('key')),
+      h('div', { class: 'item-main' },
+        h('div', { class: 'item-title' }, k.name, h('span', { class: 'tag' }, k.kind || '?'), !k.hasPrivate ? h('span', { class: 'tag warn' }, 'public only') : null),
+        h('div', { class: 'item-sub mono', title: k.fingerprint }, k.fingerprint ? k.fingerprint.replace('SHA256:', '').slice(0, 22) + '…' : 'unreadable'),
+        k.comment ? h('div', { class: 'item-sub' }, k.comment) : null),
+      h('div', { class: 'item-actions' }, more));
+    more.addEventListener('click', (e) => { e.stopPropagation(); keyMenu(k, more); });
+    return li;
+  }));
+  loadKnownHosts();
+}
+
+function keyMenu(k, at) {
+  openMenu(at, [
+    { icon: 'copy', label: 'Copy public key', run: async () => copyText(await invoke('read_public_key', { name: k.name }), 'Public key copied') },
+    { icon: 'upload-simple', label: 'Install on a host…', run: () => installKeyFlow(null, k.name) },
+    { icon: 'folder-open', label: 'Show in folder', run: () => opener.revealItemInDir(`${paths.sshDir}/${k.name}.pub`) },
+  ]);
+}
+
+async function installKeyFlow(alias, keyName) {
+  const pubs = keys.map((k) => [k.name, `${k.name} (${k.kind})`]);
+  if (!pubs.length) return toast('No keys yet. Generate one first.', 'error');
+  await miniForm({
+    title: 'Install a public key',
+    sub: 'Appends the key to ~/.ssh/authorized_keys on the server. You may be asked for the password once.',
+    ok: 'Install',
+    fields: [
+      { name: 'alias', label: 'Host', type: 'select', options: hosts.map((x) => [x.alias, x.alias]), value: alias ?? hosts[0]?.alias, span: 1 },
+      { name: 'key', label: 'Key', type: 'select', options: pubs, value: keyName ?? pubs[0][0], span: 1 },
+    ],
+    submit: (v) => openTool(`Install key → ${v.alias}`, 'copy_id_session', { alias: v.alias, key: v.key }),
+  });
+}
+
+async function generateKeyFlow() {
+  await miniForm({
+    title: 'Generate an SSH key',
+    sub: 'Creates an ed25519 key pair in ~/.ssh. You choose the passphrase in the terminal that opens.',
+    ok: 'Generate',
+    fields: [
+      { name: 'name', label: 'File name', value: keys.some((k) => k.name === 'id_ed25519') ? 'id_ed25519_hostdeck' : 'id_ed25519', help: 'Letters, digits, . _ -' },
+      { name: 'comment', label: 'Comment', placeholder: 'laptop-2026', help: 'Shown next to the key on servers.' },
+    ],
+    submit: (v) => {
+      if (!/^[\w][\w.-]*$/.test(v.name)) throw new Error('Use letters, digits, . _ - only.');
+      if (keys.some((k) => k.name === v.name)) throw new Error('A key with that name already exists.');
+      openTool(`ssh-keygen ${v.name}`, 'keygen_session', { name: v.name, comment: v.comment });
+    },
+  });
+}
+$('#gen-key').addEventListener('click', generateKeyFlow);
+$('#reveal-ssh').addEventListener('click', () => opener.revealItemInDir(paths.sshConfig));
+
+async function loadKnownHosts() {
+  let list = [];
+  try { list = await invoke('list_known_hosts'); } catch { /* none */ }
+  $('#kh-count').textContent = list.length || '';
+  $('#kh-list').replaceChildren(...list.slice(0, 200).map((k) => {
+    const host = k.hashed ? null : k.hosts.split(',')[0];
+    return h('li', { class: 'item' },
+      h('div', { class: 'item-main' },
+        h('div', { class: 'item-title mono' }, k.hashed ? 'hashed entry' : k.hosts.split(',').join(', ')),
+        h('div', { class: 'item-sub' }, k.keyType)),
+      host ? h('button', { class: 'icon-btn sm', 'aria-label': `Forget ${host}`, title: 'Forget this host key', onclick: () => forgetHost(host) }, icon('trash')) : null);
+  }));
+}
+
+async function forgetHost(host) {
+  if (!await confirmDialog(`Forget ${host}?`, 'Removes its saved host key from known_hosts (a copy is kept as known_hosts.old). Use this after a server was rebuilt.', 'Forget')) return;
+  try {
+    await invoke('remove_known_host', { host });
+    toast(`Forgot ${host}`);
+  } catch (e) { toast(String(e), 'error'); }
+  loadKnownHosts();
+}
+$('#kh-remove-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const v = $('#kh-remove').value.trim();
+  if (v) forgetHost(v);
+});
+
+// ================= PuTTY import =================
+let importDrafts = [];
+async function importPutty() {
+  try { importDrafts = await invoke('import_putty'); } catch (e) { return toast(String(e), 'error'); }
+  if (!importDrafts.length) return toast('No PuTTY sessions found');
+  $('#import-list').replaceChildren(...importDrafts.map((x, i) => {
+    const exists = !!findHost(x.alias);
+    return h('li', {}, h('label', { class: exists ? 'muted' : '' },
+      h('input', { type: 'checkbox', 'data-i': i, checked: !exists, disabled: exists }),
+      avatar(x.alias), h('span', { class: 'quick-meta' }, h('strong', {}, x.alias), h('small', {}, exists ? 'already exists' : addr(x)))));
+  }));
+  $('#import').showModal();
+}
+$('#import-ok').addEventListener('click', async () => {
+  const picked = $$('#import-list input:checked').map((c) => importDrafts[+c.dataset.i]);
+  let ok = 0;
+  for (const x of picked) {
+    try { await invoke('save_host', { original: null, host: x }); ok++; } catch (e) { toast(`${x.alias}: ${e}`, 'error'); }
+  }
+  $('#import').close();
+  toast(`Imported ${ok} host${ok === 1 ? '' : 's'}`);
+  loadHosts();
+});
+
+// ================= settings =================
+function applySettings() {
+  for (const ws of tabs) for (const p of ws.panes) {
+    Object.assign(p.term.options, {
+      fontSize: S.settings.fontSize, cursorStyle: S.settings.cursorStyle, cursorBlink: S.settings.cursorBlink, theme: themeFor(S.settings.theme),
+    });
+    p.el.style.background = THEMES[S.settings.theme].background;
+    p.fit.fit();
+  }
+  persist();
   renderSettings();
 }
 
 function renderSettings() {
+  const st = S.settings;
   $('#s-theme').replaceChildren(...Object.entries(THEMES).map(([key, t]) => h('button', {
-    type: 'button', class: 'swatch', role: 'radio', 'aria-checked': String(settings.theme === key), 'aria-label': t.name,
+    type: 'button', class: 'swatch', role: 'radio', 'aria-checked': String(st.theme === key), 'aria-label': t.name,
     style: `background:${t.background};color:${t.foreground}`,
-    onclick: () => { settings.theme = key; applySettings(); },
+    onclick: () => { st.theme = key; applySettings(); },
   }, t.name, h('span', {}, ...[t.red, t.green, t.yellow, t.blue].map((c) => h('i', { style: `background:${c}` }))))));
-  $('#s-font').value = settings.fontSize;
-  $('#s-font-val').textContent = `${settings.fontSize}px`;
-  for (const b of $('#s-cursor').children) b.setAttribute('aria-checked', String(b.dataset.v === settings.cursorStyle));
-  $('#s-blink').checked = settings.cursorBlink;
-  $('#s-copysel').checked = settings.copyOnSelect;
-  $('#s-rclick').checked = settings.rightClickPaste;
+  $('#s-font').value = st.fontSize;
+  $('#s-font-val').textContent = `${st.fontSize}px`;
+  for (const b of $('#s-cursor').children) b.setAttribute('aria-checked', String(b.dataset.v === st.cursorStyle));
+  $('#s-blink').checked = st.cursorBlink;
+  $('#s-copysel').checked = st.copyOnSelect;
+  $('#s-rclick').checked = st.rightClickPaste;
+  $('#s-reconnect').checked = st.autoReconnect;
 }
-$('#s-font').addEventListener('input', (e) => { settings.fontSize = +e.target.value; applySettings(); });
-$('#s-cursor').addEventListener('click', (e) => { const v = e.target.closest('button')?.dataset.v; if (v) { settings.cursorStyle = v; applySettings(); } });
-$('#s-blink').addEventListener('change', (e) => { settings.cursorBlink = e.target.checked; applySettings(); });
-$('#s-copysel').addEventListener('change', (e) => { settings.copyOnSelect = e.target.checked; applySettings(); });
-$('#s-rclick').addEventListener('change', (e) => { settings.rightClickPaste = e.target.checked; applySettings(); });
+$('#s-font').addEventListener('input', (e) => { S.settings.fontSize = +e.target.value; applySettings(); });
+$('#s-cursor').addEventListener('click', (e) => { const v = e.target.closest('button')?.dataset.v; if (v) { S.settings.cursorStyle = v; applySettings(); } });
+for (const [id, key] of [['#s-blink', 'cursorBlink'], ['#s-copysel', 'copyOnSelect'], ['#s-rclick', 'rightClickPaste'], ['#s-reconnect', 'autoReconnect']]) {
+  $(id).addEventListener('change', (e) => { S.settings[key] = e.target.checked; applySettings(); });
+}
 function openSettings() { renderSettings(); $('#settings').showModal(); }
-$('#settings').addEventListener('close', () => active?.term.focus());
+$('#settings').addEventListener('close', () => focusedPane()?.term.focus());
 
 function zoom(delta) {
-  settings.fontSize = delta ? Math.min(24, Math.max(10, settings.fontSize + delta)) : 14;
+  S.settings.fontSize = delta ? Math.min(24, Math.max(10, S.settings.fontSize + delta)) : 14;
   applySettings();
 }
 
-// ---------- command palette ----------
+// ================= command palette =================
 const ACTIONS = [
-  { label: 'New host', icon: 'plus', keys: '', run: () => openForm(null) },
-  { label: 'Settings', icon: 'gear-six', keys: 'Ctrl ,', run: openSettings },
+  { label: 'New host', icon: 'plus', run: () => openForm(null) },
+  { label: 'Local terminal', icon: 'terminal', keys: 'Ctrl Shift L', run: openLocal },
+  { label: 'Split right', icon: 'columns', keys: 'Ctrl Shift E', when: () => active, run: () => split('row') },
+  { label: 'Split down', icon: 'rows', keys: 'Ctrl Shift O', when: () => active, run: () => split('col') },
+  { label: 'Type in all panes (toggle)', icon: 'broadcast', keys: 'Ctrl Shift A', when: () => active?.panes.length > 1, run: toggleBroadcast },
+  { label: 'Log output to file (toggle)', icon: 'record', when: () => focusedPane()?.session != null, run: () => toggleLog() },
   { label: 'Find in terminal', icon: 'magnifying-glass', keys: 'Ctrl Shift F', when: () => active, run: openFind },
-  { label: 'Reconnect', icon: 'arrow-clockwise', keys: 'Ctrl Shift R', when: () => active?.state === 'dead', run: () => reconnect(active) },
-  { label: 'Duplicate tab', icon: 'copy', keys: 'Ctrl Shift D', when: () => active, run: () => connect(active.alias) },
-  { label: 'Close tab', icon: 'x', keys: 'Ctrl Shift W', when: () => active, run: () => closeTab() },
+  { label: 'Reconnect', icon: 'arrow-clockwise', keys: 'Ctrl Shift R', when: () => focusedPane()?.state === 'dead', run: () => reconnect(focusedPane()) },
+  { label: 'Duplicate tab', icon: 'copy', keys: 'Ctrl Shift D', when: () => focusedPane()?.kind === 'ssh', run: () => connect(focusedPane().alias) },
+  { label: 'Rename tab', icon: 'text-t', when: () => active, run: () => renameTab(active) },
+  { label: 'Close pane or tab', icon: 'x', keys: 'Ctrl Shift W', when: () => active, run: () => closePane() },
+  { label: 'New snippet', icon: 'code', run: () => editSnippet(null) },
+  { label: 'New tunnel', icon: 'arrows-left-right', run: () => editTunnel(null) },
+  { label: 'Generate SSH key', icon: 'key', run: generateKeyFlow },
+  { label: 'Install a public key on a host', icon: 'upload-simple', run: () => installKeyFlow(focusedPane()?.alias ?? null) },
+  { label: 'Import hosts from PuTTY', icon: 'download-simple', run: importPutty },
+  { label: 'Open logs folder', icon: 'folder-open', run: () => opener.revealItemInDir(paths.logs).catch(() => toast('No logs yet')) },
+  { label: 'Open ~/.ssh folder', icon: 'folder-open', run: () => opener.revealItemInDir(paths.sshConfig) },
+  { label: 'Settings', icon: 'gear-six', keys: 'Ctrl ,', run: openSettings },
   { label: 'Toggle sidebar', icon: 'sidebar-simple', keys: 'Ctrl Shift B', run: () => toggleSidebar() },
-  { label: 'Reload hosts from ~/.ssh/config', icon: 'clock-counter-clockwise', keys: '', run: () => loadHosts().then(() => toast('Hosts reloaded')) },
+  { label: 'Reload hosts from ~/.ssh/config', icon: 'clock-counter-clockwise', run: () => loadHosts().then(() => toast('Hosts reloaded')) },
 ];
 let paletteItems = [];
 let paletteSel = 0;
@@ -658,37 +1347,36 @@ function openPalette(prefill = '') {
   $('#palette').showModal();
   $('#palette-input').focus();
 }
-$('#palette').addEventListener('close', () => active?.term.focus());
+$('#palette').addEventListener('close', () => focusedPane()?.term.focus());
 
 function renderPalette() {
   const q = $('#palette-input').value.trim();
   const hostOpts = hosts.map((x) => {
-    const m = fuzzy(q, x.alias) ?? (q && fuzzy(q, addr(x)) ? { score: 5, idx: [] } : null);
-    return m && { kind: 'host', x, m, sort: m.score + (isFav(x.alias) ? 3 : 0) + (meta.recent[x.alias] ? 2 : 0) };
-  }).filter(Boolean).sort((a, b) => b.sort - a.sort || (meta.recent[b.x.alias] ?? 0) - (meta.recent[a.x.alias] ?? 0));
+    const m = fuzzy(q, x.alias) ?? (q && (fuzzy(q, addr(x)) || fuzzy(q, x.group ?? '')) ? { score: 5, idx: [] } : null);
+    return m && { kind: 'host', x, m, sort: m.score + (isFav(x.alias) ? 3 : 0) + (S.recent[x.alias] ? 2 : 0) };
+  }).filter(Boolean).sort((a, b) => b.sort - a.sort || (S.recent[b.x.alias] ?? 0) - (S.recent[a.x.alias] ?? 0));
+  const snipOpts = q ? S.snippets.map((s) => { const m = fuzzy(q, s.name); return m && { kind: 'snippet', s, m }; }).filter(Boolean) : [];
   const actOpts = ACTIONS.filter((a) => !a.when || a.when()).map((a) => {
     const m = fuzzy(q, a.label);
     return m && { kind: 'action', a, m };
   }).filter(Boolean).sort((a, b) => b.m.score - a.m.score);
 
-  paletteItems = [...hostOpts, ...actOpts];
-  paletteSel = 0;
-  const list = $('#palette-list');
+  paletteItems = [...hostOpts, ...snipOpts, ...actOpts];
   const rows = [];
-  if (hostOpts.length) rows.push(h('li', { class: 'group', role: 'presentation' }, 'Connect'));
-  hostOpts.forEach((o, i) => rows.push(h('li', { class: 'opt', role: 'option', id: `opt-${i}`, 'data-i': i },
-    avatar(o.x.alias),
-    h('div', { class: 'opt-main' }, h('div', {}, highlight(o.x.alias, o.m.idx)), h('small', {}, addr(o.x))),
-    isFav(o.x.alias) ? icon('star-fill') : null)));
-  if (actOpts.length) rows.push(h('li', { class: 'group', role: 'presentation' }, 'Actions'));
-  actOpts.forEach((o, k) => {
-    const i = hostOpts.length + k;
-    rows.push(h('li', { class: 'opt', role: 'option', id: `opt-${i}`, 'data-i': i },
-      h('span', { class: 'op-icon' }, icon(o.a.icon)),
-      h('div', { class: 'opt-main' }, highlight(o.a.label, o.m.idx)),
-      o.a.keys ? h('kbd', {}, o.a.keys) : null));
-  });
-  list.replaceChildren(...rows);
+  let i = 0;
+  const group = (label, list, render) => {
+    if (!list.length) return;
+    rows.push(h('li', { class: 'group', role: 'presentation' }, label));
+    for (const o of list) rows.push(h('li', { class: 'opt', role: 'option', id: `opt-${i}`, 'data-i': i++ }, ...render(o)));
+  };
+  group('Connect', hostOpts, (o) => [avatar(o.x.alias),
+    h('div', { class: 'opt-main' }, h('div', {}, highlight(o.x.alias, o.m.idx)), h('small', {}, addr(o.x) + (o.x.group ? `  ·  ${o.x.group}` : ''))),
+    isFav(o.x.alias) ? icon('star-fill') : null]);
+  group('Snippets', snipOpts, (o) => [h('span', { class: 'op-icon' }, icon('play')),
+    h('div', { class: 'opt-main' }, h('div', {}, highlight(o.s.name, o.m.idx)), h('small', {}, o.s.command.split('\n')[0]))]);
+  group('Actions', actOpts, (o) => [h('span', { class: 'op-icon' }, icon(o.a.icon)),
+    h('div', { class: 'opt-main' }, highlight(o.a.label, o.m.idx)), o.a.keys ? h('kbd', {}, o.a.keys) : null]);
+  $('#palette-list').replaceChildren(...rows);
   $('#palette-empty').hidden = paletteItems.length > 0;
   selectPalette(0);
 }
@@ -696,7 +1384,7 @@ function renderPalette() {
 function selectPalette(i) {
   if (!paletteItems.length) return;
   paletteSel = (i + paletteItems.length) % paletteItems.length;
-  for (const el of $('#palette-list').querySelectorAll('.opt')) el.setAttribute('aria-selected', String(+el.dataset.i === paletteSel));
+  for (const el of $$('#palette-list .opt')) el.setAttribute('aria-selected', String(+el.dataset.i === paletteSel));
   $(`#opt-${paletteSel}`)?.scrollIntoView({ block: 'nearest' });
   $('#palette-input').setAttribute('aria-activedescendant', `opt-${paletteSel}`);
 }
@@ -705,7 +1393,9 @@ function runPalette(i = paletteSel) {
   const o = paletteItems[i];
   if (!o) return;
   $('#palette').close();
-  if (o.kind === 'host') connect(o.x.alias); else o.a.run();
+  if (o.kind === 'host') connect(o.x.alias);
+  else if (o.kind === 'snippet') runSnippet(o.s);
+  else o.a.run();
 }
 
 $('#palette-input').addEventListener('input', renderPalette);
@@ -717,52 +1407,81 @@ $('#palette-input').addEventListener('keydown', (e) => {
 $('#palette-list').addEventListener('mousemove', (e) => { const o = e.target.closest('.opt'); if (o && +o.dataset.i !== paletteSel) selectPalette(+o.dataset.i); });
 $('#palette-list').addEventListener('click', (e) => { const o = e.target.closest('.opt'); if (o) runPalette(+o.dataset.i); });
 
-// ---------- sidebar ----------
+// ================= sidebar =================
 function toggleSidebar(force) {
   const collapsed = $('#app').classList.toggle('collapsed', force);
   $('#expand').hidden = !collapsed;
-  store.set('sidebarCollapsed', collapsed);
-  setTimeout(() => active?.fit.fit(), 240);
+  S.sidebarCollapsed = collapsed;
+  persist();
+  setTimeout(() => active?.panes.forEach((p) => p.fit.fit()), 240);
 }
 $('#collapse').addEventListener('click', () => toggleSidebar(true));
 $('#expand').addEventListener('click', () => toggleSidebar(false));
-if (store.get('sidebarCollapsed', false)) toggleSidebar(true);
+
+function showView(view) {
+  S.view = view;
+  persist();
+  for (const b of $$('.side-nav button')) b.setAttribute('aria-selected', String(b.dataset.view === view));
+  for (const v of $$('.view')) v.hidden = v.dataset.view !== view;
+  if (view === 'keys') loadKeys();
+}
+for (const b of $$('.side-nav button')) b.addEventListener('click', () => showView(b.dataset.view));
 
 $('#search-trigger').addEventListener('click', () => openPalette());
 $('#new-tab').addEventListener('click', () => openPalette());
+$('#new-local').addEventListener('click', openLocal);
 $('#add').addEventListener('click', () => openForm(null));
 $('#open-settings').addEventListener('click', openSettings);
 
-// ---------- global shortcuts (capture phase so the terminal never sees them) ----------
+// ================= global shortcuts (capture phase so the terminal never sees them) =================
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('#menu').hidden) { closeMenu(); return; }
   const ctrl = e.ctrlKey || e.metaKey;
   if (!ctrl || e.altKey) return;
   const inDialog = document.querySelector('dialog[open]');
+  const typing = inDialog || e.target.matches?.('input:not(.xterm-helper-textarea), textarea:not(.xterm-helper-textarea)');
   const k = e.code;
+  const p = focusedPane();
   let handled = true;
   if (e.shiftKey) {
     if (k === 'KeyP' || k === 'KeyT') inDialog ? (handled = false) : openPalette();
-    else if (k === 'KeyW') closeTab();
+    else if (inDialog) handled = false;
+    else if (k === 'KeyW') closePane();
     else if (k === 'KeyF') openFind();
-    else if (k === 'KeyR') active && reconnect(active);
-    else if (k === 'KeyD') active && connect(active.alias);
+    else if (k === 'KeyR') p && reconnect(p);
+    else if (k === 'KeyD') p?.kind === 'ssh' && connect(p.alias);
     else if (k === 'KeyB') toggleSidebar();
-    else if (k === 'KeyC' && active && !inDialog) { if (active.term.hasSelection()) copyText(active.term.getSelection()); }
-    else if (k === 'KeyV' && active && !inDialog) pasteInto(active);
+    else if (k === 'KeyL') openLocal();
+    else if (k === 'KeyE') split('row');
+    else if (k === 'KeyO') split('col');
+    else if (k === 'KeyA') active?.panes.length > 1 ? toggleBroadcast() : (handled = false);
+    else if (k === 'BracketRight') cyclePane(1);
+    else if (k === 'BracketLeft') cyclePane(-1);
+    else if (k === 'KeyC' && p) { if (p.term.hasSelection()) copyText(p.term.getSelection()); }
+    else if (k === 'KeyV' && p) pasteInto(p);
     else if (k === 'Tab') cycleTab(-1);
     else if (/^Digit[1-9]$/.test(k)) activate(tabs[+k.slice(5) - 1]);
     else handled = false;
-  } else if (k === 'Tab') cycleTab(1);
+  } else if (k === 'Tab' && !inDialog) cycleTab(1);
   else if (k === 'Comma') openSettings();
-  else if ((k === 'Equal' || k === 'NumpadAdd') && !inDialog) zoom(1);
-  else if ((k === 'Minus' || k === 'NumpadSubtract') && !inDialog) zoom(-1);
-  else if ((k === 'Digit0' || k === 'Numpad0') && !inDialog) zoom(0);
+  else if ((k === 'Equal' || k === 'NumpadAdd') && !typing) zoom(1);
+  else if ((k === 'Minus' || k === 'NumpadSubtract') && !typing) zoom(-1);
+  else if ((k === 'Digit0' || k === 'Numpad0') && !typing) zoom(0);
   else handled = false;
   if (handled) { e.preventDefault(); e.stopPropagation(); }
 }, true);
 
-// ---------- boot ----------
-renderSettings();
-updateStatus();
-loadHosts();
+// ================= boot =================
+(async () => {
+  await loadState();
+  try { paths = await invoke('paths'); } catch { paths = {}; }
+  if (S.sidebarCollapsed) toggleSidebar(true);
+  showView(S.view);
+  renderSettings();
+  renderSnippets();
+  renderTunnels();
+  updateStatus();
+  await loadHosts();
+  loadKeys();
+  for (const t of S.tunnels) if (t.autostart) startTunnel(t);
+})();

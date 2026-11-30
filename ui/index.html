@@ -9,7 +9,7 @@
 </head>
 <body>
   <div id="app">
-    <aside id="sidebar" aria-label="Hosts">
+    <aside id="sidebar" aria-label="Sidebar">
       <div class="side-head">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true"><svg class="i"><use href="icons.svg#terminal-window"/></svg></span>
@@ -26,27 +26,85 @@
         <kbd>Ctrl Shift P</kbd>
       </button>
 
+      <nav class="side-nav" role="tablist" aria-label="Sidebar views">
+        <button role="tab" data-view="hosts" title="Hosts"><svg class="i"><use href="icons.svg#hard-drives"/></svg><span>Hosts</span></button>
+        <button role="tab" data-view="snippets" title="Snippets"><svg class="i"><use href="icons.svg#code"/></svg><span>Snippets</span></button>
+        <button role="tab" data-view="tunnels" title="Tunnels"><svg class="i"><use href="icons.svg#arrows-left-right"/></svg><span>Tunnels</span></button>
+        <button role="tab" data-view="keys" title="Keys"><svg class="i"><use href="icons.svg#key"/></svg><span>Keys</span></button>
+      </nav>
+
       <div class="side-scroll">
-        <section class="host-group" id="group-fav" hidden>
-          <h2>Favorites</h2>
-          <ul class="host-list" id="list-fav"></ul>
-        </section>
-        <section class="host-group" id="group-recent" hidden>
-          <h2>Recent</h2>
-          <ul class="host-list" id="list-recent"></ul>
-        </section>
-        <section class="host-group">
-          <h2>All hosts <span class="count" id="host-count"></span></h2>
-          <ul class="host-list" id="list-all">
-            <li class="skeleton" aria-hidden="true"></li>
-            <li class="skeleton" aria-hidden="true"></li>
-            <li class="skeleton" aria-hidden="true"></li>
-          </ul>
+        <!-- hosts -->
+        <div class="view" data-view="hosts">
+          <section class="host-group" id="group-fav" hidden>
+            <h2>Favorites</h2>
+            <ul class="host-list" id="list-fav"></ul>
+          </section>
+          <section class="host-group" id="group-recent" hidden>
+            <h2>Recent</h2>
+            <ul class="host-list" id="list-recent"></ul>
+          </section>
+          <div id="host-groups">
+            <ul class="host-list">
+              <li class="skeleton" aria-hidden="true"></li>
+              <li class="skeleton" aria-hidden="true"></li>
+              <li class="skeleton" aria-hidden="true"></li>
+            </ul>
+          </div>
           <div class="side-empty" id="side-empty" hidden>
             <p>No hosts yet.</p>
             <p class="muted">Hosts are read from <code>~/.ssh/config</code>.</p>
           </div>
-        </section>
+        </div>
+
+        <!-- snippets -->
+        <div class="view" data-view="snippets" hidden>
+          <div class="view-head">
+            <h2>Snippets</h2>
+            <button class="icon-btn sm" id="add-snippet" aria-label="New snippet" title="New snippet"><svg class="i"><use href="icons.svg#plus"/></svg></button>
+          </div>
+          <p class="view-hint">Click to send to the focused terminal.</p>
+          <ul class="item-list" id="snippet-list"></ul>
+          <div class="side-empty" id="snippet-empty" hidden>
+            <p>No snippets yet.</p>
+            <p class="muted">Save commands you type often, like <code>docker ps</code>.</p>
+          </div>
+        </div>
+
+        <!-- tunnels -->
+        <div class="view" data-view="tunnels" hidden>
+          <div class="view-head">
+            <h2>Tunnels</h2>
+            <button class="icon-btn sm" id="add-tunnel" aria-label="New tunnel" title="New tunnel"><svg class="i"><use href="icons.svg#plus"/></svg></button>
+          </div>
+          <p class="view-hint">Background port forwards. They need key or agent login.</p>
+          <ul class="item-list" id="tunnel-list"></ul>
+          <div class="side-empty" id="tunnel-empty" hidden>
+            <p>No tunnels yet.</p>
+            <p class="muted">Example: reach a remote database on <code>localhost:5432</code>.</p>
+          </div>
+        </div>
+
+        <!-- keys -->
+        <div class="view" data-view="keys" hidden>
+          <div class="view-head">
+            <h2>SSH keys</h2>
+            <div>
+              <button class="icon-btn sm" id="reveal-ssh" aria-label="Open .ssh folder" title="Open ~/.ssh folder"><svg class="i"><use href="icons.svg#folder-open"/></svg></button>
+              <button class="icon-btn sm" id="gen-key" aria-label="Generate key" title="Generate key"><svg class="i"><use href="icons.svg#plus"/></svg></button>
+            </div>
+          </div>
+          <ul class="item-list" id="key-list"></ul>
+          <div class="side-empty" id="key-empty" hidden><p class="muted">No keys in <code>~/.ssh</code>.</p></div>
+          <div class="view-head spaced">
+            <h2>Known hosts <span class="count" id="kh-count"></span></h2>
+          </div>
+          <form class="inline-form" id="kh-remove-form">
+            <input id="kh-remove" placeholder="host or [host]:port" aria-label="Host to forget" autocomplete="off" spellcheck="false">
+            <button class="btn sm" type="submit">Forget</button>
+          </form>
+          <ul class="item-list compact" id="kh-list"></ul>
+        </div>
       </div>
 
       <div class="side-foot">
@@ -66,6 +124,9 @@
         <button class="icon-btn" id="new-tab" aria-label="New connection (Ctrl+Shift+T)" title="New connection  Ctrl+Shift+T">
           <svg class="i"><use href="icons.svg#plus"/></svg>
         </button>
+        <button class="icon-btn" id="new-local" aria-label="Local terminal (Ctrl+Shift+L)" title="Local terminal  Ctrl+Shift+L">
+          <svg class="i"><use href="icons.svg#terminal"/></svg>
+        </button>
       </div>
 
       <div id="stage">
@@ -80,13 +141,15 @@
             <h2><svg class="i"><use href="icons.svg#keyboard"/></svg>Shortcuts</h2>
             <dl>
               <div><dt>Search hosts &amp; actions</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd></dd></div>
-              <div><dt>New connection</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd></dd></div>
-              <div><dt>Close tab</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>W</kbd></dd></div>
+              <div><dt>Local terminal</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>L</kbd></dd></div>
+              <div><dt>Split right / down</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>E</kbd> <kbd>O</kbd></dd></div>
+              <div><dt>Next pane</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>]</kbd></dd></div>
+              <div><dt>Type in all panes</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>A</kbd></dd></div>
+              <div><dt>Close pane / tab</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>W</kbd></dd></div>
               <div><dt>Next / previous tab</dt><dd><kbd>Ctrl</kbd><kbd>Tab</kbd></dd></div>
               <div><dt>Find in terminal</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F</kbd></dd></div>
               <div><dt>Copy / paste</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> <kbd>V</kbd></dd></div>
-              <div><dt>Zoom terminal</dt><dd><kbd>Ctrl</kbd><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></dd></div>
-              <div><dt>Reconnect</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd></dd></div>
+              <div><dt>Open link</dt><dd><kbd>Ctrl</kbd><kbd>Click</kbd></dd></div>
             </dl>
           </aside>
         </section>
@@ -96,8 +159,8 @@
           <svg class="i"><use href="icons.svg#magnifying-glass"/></svg>
           <input id="find-input" type="text" placeholder="Find in terminal" aria-label="Find in terminal" autocomplete="off" spellcheck="false">
           <span id="find-count" class="muted"></span>
-          <button class="icon-btn sm" id="find-prev" aria-label="Previous match">↑</button>
-          <button class="icon-btn sm" id="find-next" aria-label="Next match">↓</button>
+          <button class="icon-btn sm" id="find-prev" aria-label="Previous match"><svg class="i"><use href="icons.svg#arrow-up"/></svg></button>
+          <button class="icon-btn sm" id="find-next" aria-label="Next match"><svg class="i flip"><use href="icons.svg#arrow-up"/></svg></button>
           <button class="icon-btn sm" id="find-close" aria-label="Close find"><svg class="i"><use href="icons.svg#x"/></svg></button>
         </div>
       </div>
@@ -107,6 +170,9 @@
         <span class="sb-sep"></span>
         <span id="sb-size" class="sb-item mono"></span>
         <span id="sb-time" class="sb-item mono"></span>
+        <button id="sb-rec" class="sb-chip rec" hidden title="Logging to file. Click to show the file"><span class="rec-dot"></span>REC</button>
+        <span id="sb-bcast" class="sb-chip bcast" hidden><svg class="i"><use href="icons.svg#broadcast"/></svg>All panes</span>
+        <span id="sb-tunnels" class="sb-chip" hidden><svg class="i"><use href="icons.svg#arrows-left-right"/></svg><span></span></span>
         <span class="sb-flex"></span>
         <span class="sb-item muted"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd> commands</span>
       </footer>
@@ -117,7 +183,7 @@
   <dialog id="palette" class="sheet" aria-label="Command palette">
     <div class="palette-input">
       <svg class="i"><use href="icons.svg#magnifying-glass"/></svg>
-      <input id="palette-input" type="text" placeholder="Connect to host or run a command" autocomplete="off" spellcheck="false" role="combobox" aria-controls="palette-list" aria-expanded="true">
+      <input id="palette-input" type="text" placeholder="Connect to host, run a snippet or a command" autocomplete="off" spellcheck="false" role="combobox" aria-controls="palette-list" aria-expanded="true">
       <kbd>Esc</kbd>
     </div>
     <ul id="palette-list" role="listbox"></ul>
@@ -125,44 +191,107 @@
   </dialog>
 
   <!-- Host form -->
-  <dialog id="form-dialog" class="sheet" aria-labelledby="form-title">
+  <dialog id="form-dialog" class="sheet wide" aria-labelledby="form-title">
     <form id="form" novalidate>
       <header class="sheet-head">
         <h2 id="form-title">New host</h2>
         <p class="muted" id="form-sub">Saved as a <code>Host</code> block in <code>~/.ssh/config</code>.</p>
       </header>
-      <div class="field-grid">
-        <div class="field span-2">
-          <label for="f-alias">Alias</label>
-          <input id="f-alias" name="alias" required autocomplete="off" spellcheck="false" placeholder="web-eu-1">
-          <small class="help">What you type after <code>ssh</code>. One word.</small>
-          <small class="err" data-for="alias"></small>
-        </div>
-        <div class="field span-2">
-          <label for="f-host">HostName</label>
-          <input id="f-host" name="hostName" required autocomplete="off" spellcheck="false" placeholder="203.0.113.24 or server.example.com">
-          <small class="err" data-for="hostName"></small>
-        </div>
-        <div class="field">
-          <label for="f-user">User</label>
-          <input id="f-user" name="user" autocomplete="off" spellcheck="false" placeholder="root">
-        </div>
-        <div class="field">
-          <label for="f-port">Port</label>
-          <input id="f-port" name="port" inputmode="numeric" autocomplete="off" placeholder="22">
-          <small class="err" data-for="port"></small>
-        </div>
-        <div class="field span-2">
-          <label for="f-key">IdentityFile</label>
-          <input id="f-key" name="identityFile" autocomplete="off" spellcheck="false" placeholder="~/.ssh/id_ed25519">
-          <small class="help">Optional. Leave empty to use your agent or default keys.</small>
-        </div>
+      <div class="paste-row" id="paste-row">
+        <input id="paste-ssh" placeholder="Paste an ssh command, e.g. ssh -p 2222 deploy@203.0.113.24" aria-label="Paste an ssh command" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn sm" id="paste-fill">Fill</button>
       </div>
-      <div class="preview" aria-label="Config preview"><pre id="form-preview"></pre></div>
+      <div class="form-cols">
+        <div class="field-grid">
+          <div class="field">
+            <label for="f-alias">Alias</label>
+            <input id="f-alias" name="alias" required autocomplete="off" spellcheck="false" placeholder="web-eu-1">
+            <small class="help">What you type after <code>ssh</code>.</small>
+            <small class="err" data-for="alias"></small>
+          </div>
+          <div class="field">
+            <label for="f-group">Group</label>
+            <input id="f-group" name="group" list="group-options" autocomplete="off" spellcheck="false" placeholder="Production">
+            <datalist id="group-options"></datalist>
+            <small class="err" data-for="group"></small>
+          </div>
+          <div class="field span-2">
+            <label for="f-host">HostName</label>
+            <input id="f-host" name="hostName" required autocomplete="off" spellcheck="false" placeholder="203.0.113.24 or server.example.com">
+            <small class="err" data-for="hostName"></small>
+          </div>
+          <div class="field">
+            <label for="f-user">User</label>
+            <input id="f-user" name="user" autocomplete="off" spellcheck="false" placeholder="root">
+          </div>
+          <div class="field">
+            <label for="f-port">Port</label>
+            <input id="f-port" name="port" inputmode="numeric" autocomplete="off" placeholder="22">
+            <small class="err" data-for="port"></small>
+          </div>
+          <div class="field span-2">
+            <label for="f-key">IdentityFile</label>
+            <input id="f-key" name="identityFile" list="key-options" autocomplete="off" spellcheck="false" placeholder="~/.ssh/id_ed25519">
+            <datalist id="key-options"></datalist>
+            <small class="help">Optional. Empty uses your agent or default keys.</small>
+          </div>
+          <details class="span-2 advanced" id="advanced">
+            <summary>Advanced: jump host, forwarding, keep-alive</summary>
+            <div class="field-grid inner">
+              <div class="field">
+                <label for="f-jump">ProxyJump</label>
+                <input id="f-jump" name="proxyJump" list="alias-options" autocomplete="off" spellcheck="false" placeholder="bastion">
+                <datalist id="alias-options"></datalist>
+                <small class="help">Connect through another host.</small>
+                <small class="err" data-for="proxyJump"></small>
+              </div>
+              <div class="field">
+                <label for="f-alive">ServerAliveInterval</label>
+                <input id="f-alive" name="serverAliveInterval" inputmode="numeric" autocomplete="off" placeholder="30">
+                <small class="help">Seconds between keep-alives.</small>
+                <small class="err" data-for="serverAliveInterval"></small>
+              </div>
+              <div class="field span-2">
+                <label for="f-agent">ForwardAgent</label>
+                <div class="seg" id="f-agent" role="radiogroup" aria-label="ForwardAgent">
+                  <button type="button" role="radio" data-v="">Default</button>
+                  <button type="button" role="radio" data-v="yes">Yes</button>
+                  <button type="button" role="radio" data-v="no">No</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="f-lf">LocalForward</label>
+                <textarea id="f-lf" name="localForwards" rows="2" spellcheck="false" placeholder="5432 localhost:5432"></textarea>
+                <small class="help">One per line: <code>[bind:]port host:port</code></small>
+                <small class="err" data-for="localForwards"></small>
+              </div>
+              <div class="field">
+                <label for="f-rf">RemoteForward</label>
+                <textarea id="f-rf" name="remoteForwards" rows="2" spellcheck="false" placeholder="9000 localhost:3000"></textarea>
+                <small class="err" data-for="remoteForwards"></small>
+              </div>
+            </div>
+          </details>
+        </div>
+        <div class="preview" aria-label="Config preview"><span class="preview-label">~/.ssh/config</span><pre id="form-preview"></pre></div>
+      </div>
       <p id="form-error" class="form-error" role="alert"></p>
       <footer class="sheet-foot">
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn btn-primary" id="save">Save host</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Generic small form dialog (snippets, tunnels, key generation…) -->
+  <dialog id="mini" class="sheet" aria-labelledby="mini-title">
+    <form id="mini-form" novalidate>
+      <header class="sheet-head"><h2 id="mini-title"></h2><p class="muted" id="mini-sub"></p></header>
+      <div class="field-grid" id="mini-fields"></div>
+      <p id="mini-error" class="form-error" role="alert"></p>
+      <footer class="sheet-foot">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn btn-primary" id="mini-ok">Save</button>
       </footer>
     </form>
   </dialog>
@@ -179,15 +308,28 @@
     </footer>
   </dialog>
 
+  <!-- PuTTY import -->
+  <dialog id="import" class="sheet" aria-labelledby="import-title">
+    <header class="sheet-head">
+      <h2 id="import-title">Import from PuTTY</h2>
+      <p class="muted">Pick sessions to add to <code>~/.ssh/config</code>. Existing aliases are skipped.</p>
+    </header>
+    <ul class="check-list" id="import-list"></ul>
+    <footer class="sheet-foot">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="button" class="btn btn-primary" id="import-ok">Import</button>
+    </footer>
+  </dialog>
+
   <!-- Settings -->
   <dialog id="settings" class="sheet" aria-labelledby="settings-title">
     <header class="sheet-head">
       <h2 id="settings-title">Settings</h2>
-      <p class="muted">Stored on this device.</p>
+      <p class="muted">Saved in <code>hostdeck.json</code> in your app data folder.</p>
     </header>
     <div class="settings-body">
       <div class="setting">
-        <div><label for="s-theme">Terminal theme</label></div>
+        <div><label>Terminal theme</label></div>
         <div class="theme-row" id="s-theme" role="radiogroup" aria-label="Terminal theme"></div>
       </div>
       <div class="setting">
@@ -195,7 +337,7 @@
         <input type="range" id="s-font" min="10" max="24" step="1">
       </div>
       <div class="setting">
-        <div><label for="s-cursor">Cursor</label></div>
+        <div><label>Cursor</label></div>
         <div class="seg" id="s-cursor" role="radiogroup" aria-label="Cursor style">
           <button type="button" role="radio" data-v="block">Block</button>
           <button type="button" role="radio" data-v="bar">Bar</button>
@@ -205,6 +347,7 @@
       <label class="setting toggle"><span>Blinking cursor</span><input type="checkbox" id="s-blink" role="switch"></label>
       <label class="setting toggle"><span>Copy on select</span><input type="checkbox" id="s-copysel" role="switch"></label>
       <label class="setting toggle"><span>Right-click pastes</span><input type="checkbox" id="s-rclick" role="switch"></label>
+      <label class="setting toggle"><span>Reconnect dropped sessions automatically<small class="help">Retries up to 5 times when ssh exits with code 255.</small></span><input type="checkbox" id="s-reconnect" role="switch"></label>
     </div>
     <footer class="sheet-foot">
       <button type="button" class="btn btn-primary" data-close>Done</button>
@@ -217,6 +360,7 @@
   <script src="vendor/xterm.js"></script>
   <script src="vendor/addon-fit.js"></script>
   <script src="vendor/addon-search.js"></script>
+  <script src="vendor/addon-web-links.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
