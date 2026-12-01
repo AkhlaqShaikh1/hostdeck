@@ -123,6 +123,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .source-head .i { width: 13px; height: 13px; }
 .source-head .icon-btn { margin-left: auto; }
 .wsl-source { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--line); }
+.wsl-source:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .side-note { margin: 4px 8px 0; font-size: 11px; color: var(--text-3); }
 .tag.wsl { margin-left: 6px; }
 .host-group h2 {

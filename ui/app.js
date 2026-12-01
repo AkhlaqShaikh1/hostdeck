@@ -346,7 +346,8 @@ function renderHosts() {
   const hidden = Object.keys(wslHidden).filter((d) => !distros.has(d));
   const sources = distros.size > 0 || hidden.length > 0;
   $('#host-groups').replaceChildren(
-    sources && local.length ? h('h2', { class: 'source-head' }, icon('hard-drives'), 'This PC') : null,
+    // replaceChildren (unlike h) prints null as text, so spread an empty list instead
+    ...(sources && local.length ? [h('h2', { class: 'source-head' }, icon('hard-drives'), 'This PC')] : []),
     ...(sources && names.length === 1 && names[0] === ''
       ? [h('ul', { class: 'host-list' }, ...groups.get('').map((x, i) => hostRow(x, i)))]
       : names.map((g) => collapsible(g, g || (names.length > 1 ? 'Ungrouped' : 'All hosts'), groups.get(g), groups.get(g).map((x, i) => hostRow(x, i))))),

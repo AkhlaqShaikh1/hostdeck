@@ -3,6 +3,12 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-01
+
+### Fixed
+
+- The sidebar showed the word "null" above the WSL section when the Windows `~/.ssh/config` had no hosts.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added
