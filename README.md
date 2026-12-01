@@ -18,6 +18,7 @@ Built with [Tauri 2](https://tauri.app) (Rust) and [xterm.js](https://xtermjs.or
 - **Keys:** list your keys, generate ed25519 keys, install a public key on a server, and forget stale `known_hosts` entries.
 - **Session logging** to `Documents/Hostdeck/logs`, plus <kbd>Ctrl</kbd>+click to open links.
 - **Encrypted sync** of snippets, tunnels, favorites and settings through any folder, using XChaCha20-Poly1305 with an Argon2id passphrase key.
+- **Update notice** when a newer release is out on GitHub (can be turned off).
 - **Small.** Native binary using the system webview. No Electron, no Node.
 
 ### AI agents (MCP)
@@ -53,7 +54,7 @@ Windows installers (`.msi`, `-setup.exe`) are built from this repository by GitH
 - Committers and reviewers: [Members](https://github.com/AkhlaqShaikh1/hostdeck/graphs/contributors)
 - Approvers: [Owners](https://github.com/AkhlaqShaikh1)
 
-**Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Hostdeck connects only to the SSH hosts you configure. Sync writes an encrypted file to a folder you choose. The installer may download Microsoft WebView2 if it is missing.
+**Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Hostdeck connects only to the SSH hosts you configure. Sync writes an encrypted file to a folder you choose. On startup Hostdeck asks GitHub's public API for the latest release version to tell you about updates; this sends no data about you or your hosts and can be turned off in Settings. The installer may download Microsoft WebView2 if it is missing.
 
 ### Build from source
 

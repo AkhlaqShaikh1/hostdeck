@@ -32,7 +32,7 @@ const initials = (alias) => {
   const parts = alias.split(/[-_.]/).filter(Boolean);
   return (parts.length > 1 ? parts[0][0] + parts[1][0] : alias.slice(0, 2)) || '?';
 };
-const avatar = (alias) => h('span', { class: 'avatar', style: `--h:${hue(alias)}`, 'aria-hidden': 'true' }, initials(alias));
+const avatar = (alias) => h('span', { class: 'avatar', style: `--h:${hue(nameOf(alias))}`, 'aria-hidden': 'true' }, initials(nameOf(alias)));
 const addr = (x) => `${x.user ? `${x.user}@` : ''}${x.hostName}${x.port && x.port !== '22' ? `:${x.port}` : ''}`;
 const relTime = (t) => {
   const s = (Date.now() - t) / 1000;
@@ -50,9 +50,10 @@ const duration = (ms) => {
 function toast(msg, kind = 'ok', action) {
   const el = h('div', { class: `toast ${kind}`, role: 'status' },
     icon(kind === 'error' ? 'warning-circle' : 'check-circle'), h('span', {}, msg),
-    action ? h('button', { class: 'toast-act', onclick: () => { action.run(); el.remove(); } }, action.label) : null);
+    action ? h('button', { class: 'toast-act', onclick: () => { action.run(); el.remove(); } }, action.label) : null,
+    action?.sticky ? h('button', { class: 'icon-btn sm', 'aria-label': 'Dismiss', onclick: () => el.remove() }, icon('x')) : null);
   $('#toasts').append(el);
-  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 180); }, kind === 'error' ? 6000 : action ? 5000 : 2600);
+  if (!action?.sticky) setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 180); }, kind === 'error' ? 6000 : action ? 5000 : 2600);
 }
 
 function confirmDialog(title, body, okLabel = 'Delete') {
@@ -186,7 +187,7 @@ const THEMES = {
 };
 
 const DEFAULTS = {
-  settings: { theme: 'midnight', fontSize: 14, cursorStyle: 'block', cursorBlink: true, copyOnSelect: false, rightClickPaste: true, autoReconnect: true },
+  settings: { theme: 'midnight', fontSize: 14, cursorStyle: 'block', cursorBlink: true, copyOnSelect: false, rightClickPaste: true, autoReconnect: true, updateCheck: true },
   fav: [], recent: {}, snippets: [], tunnels: [], collapsedGroups: [], sidebarCollapsed: false, view: 'hosts',
   sync: { folder: '', auto: true, syncedAt: 0 },
   // AI agent access (never synced: permissions stay per device)
@@ -227,6 +228,10 @@ const findHost = (alias) => hosts.find((x) => x.alias === alias);
 const isFav = (alias) => S.fav.includes(alias);
 // WSL hosts come as `wsl:<distro>:<alias>` and are read-only (the distro's own ~/.ssh/config)
 const wslOf = (alias) => /^wsl:([^:]+):(.+)$/.exec(alias);
+const nameOf = (alias) => wslOf(alias)?.[2] ?? alias;
+const fullName = (alias) => { const w = wslOf(alias); return w ? `${w[2]} (WSL ${w[1]})` : alias; };
+const wslTag = (alias) => { const w = wslOf(alias); return w && h('span', { class: 'tag wsl', title: `From ~/.ssh/config in WSL ${w[1]}` }, w[1]); };
+let wslHidden = {}; // distro -> count of hosts identical to a Windows host
 
 async function loadHosts() {
   try {
@@ -237,7 +242,12 @@ async function loadHosts() {
     $('#side-empty p').textContent = `Could not read ~/.ssh/config: ${e}`;
   }
   renderHosts(); // show Windows hosts now; WSL may need seconds to start
-  hosts = hosts.concat(await invoke('list_wsl_hosts').catch(() => []));
+  // A WSL host that matches a Windows host (same name, address, user, port) is the same server: show it once
+  const same = (w) => hosts.some((x) => x.alias === nameOf(w.alias) && x.hostName === w.hostName && x.user === w.user && x.port === w.port);
+  const wsl = await invoke('list_wsl_hosts').catch(() => []);
+  wslHidden = {};
+  for (const w of wsl.filter(same)) wslHidden[wslOf(w.alias)[1]] = (wslHidden[wslOf(w.alias)[1]] ?? 0) + 1;
+  hosts = hosts.concat(wsl.filter((w) => !same(w)));
   hostsLoaded = true;
   S.fav = S.fav.filter(findHost);
   for (const a of Object.keys(S.recent)) if (!findHost(a)) delete S.recent[a];
@@ -245,9 +255,9 @@ async function loadHosts() {
   renderHosts();
 }
 
-function hostRow(x, i) {
+function hostRow(x, i, inWslSection = false) {
   const liveTab = tabs.some((ws) => ws.panes.some((p) => p.alias === x.alias && p.state !== 'dead'));
-  const more = h('button', { class: 'icon-btn sm more', 'aria-label': `More actions for ${x.alias}`, title: 'More' }, icon('dots-three-vertical'));
+  const more = h('button', { class: 'icon-btn sm more', 'aria-label': `More actions for ${fullName(x.alias)}`, title: 'More' }, icon('dots-three-vertical'));
   const fav = h('button', {
     class: `icon-btn sm fav${isFav(x.alias) ? ' on' : ''}`,
     'aria-label': isFav(x.alias) ? `Unfavorite ${x.alias}` : `Favorite ${x.alias}`,
@@ -262,7 +272,7 @@ function hostRow(x, i) {
   },
   avatar(x.alias),
   h('div', { class: 'host-info' },
-    h('div', { class: 'host-name' }, h('span', {}, x.alias), isFav(x.alias) ? icon('star-fill', 'i fav-mark') : null,
+    h('div', { class: 'host-name' }, h('span', {}, nameOf(x.alias)), inWslSection ? null : wslTag(x.alias), isFav(x.alias) ? icon('star-fill', 'i fav-mark') : null,
       x.proxyJump ? h('span', { class: 'tag', title: `via ${x.proxyJump}` }, 'jump') : null,
       x.localForwards?.length || x.remoteForwards?.length ? h('span', { class: 'tag', title: 'Has port forwards' }, 'fwd') : null),
     h('div', { class: 'host-addr' }, addr(x))),
@@ -302,31 +312,64 @@ function renderHosts() {
     .sort((a, b) => S.recent[b.alias] - S.recent[a.alias]).slice(0, 5);
   $('#group-fav').hidden = !favs.length;
   $('#group-recent').hidden = !recents.length;
-  $('#list-fav').replaceChildren(...favs.map(hostRow));
-  $('#list-recent').replaceChildren(...recents.map(hostRow));
+  $('#list-fav').replaceChildren(...favs.map((x, i) => hostRow(x, i)));
+  $('#list-recent').replaceChildren(...recents.map((x, i) => hostRow(x, i)));
 
-  // grouped "all hosts"
+  // Windows hosts by group, then one read-only section per WSL distro
+  const local = hosts.filter((x) => !wslOf(x.alias));
+  const distros = new Map();
+  for (const x of hosts) if (wslOf(x.alias)) {
+    const d = wslOf(x.alias)[1];
+    if (!distros.has(d)) distros.set(d, []);
+    distros.get(d).push(x);
+  }
+  const byName = (a, b) => nameOf(a.alias).localeCompare(nameOf(b.alias));
   const groups = new Map();
-  for (const x of [...hosts].sort((a, b) => a.alias.localeCompare(b.alias))) {
+  for (const x of local.sort(byName)) {
     const g = x.group || '';
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g).push(x);
   }
   const names = [...groups.keys()].sort((a, b) => (a === '') - (b === '') || a.localeCompare(b));
-  $('#host-groups').replaceChildren(...names.map((g) => {
-    const list = groups.get(g);
-    const collapsed = S.collapsedGroups.includes(g);
-    const title = g || (names.length > 1 ? 'Ungrouped' : 'All hosts');
+  const collapsible = (key, title, list, rows) => {
+    const collapsed = S.collapsedGroups.includes(key);
     const head = h('button', {
       class: 'group-head', 'aria-expanded': String(!collapsed),
       onclick: () => {
-        S.collapsedGroups = collapsed ? S.collapsedGroups.filter((x) => x !== g) : [...S.collapsedGroups, g];
+        S.collapsedGroups = collapsed ? S.collapsedGroups.filter((x) => x !== key) : [...S.collapsedGroups, key];
         persist();
         renderHosts();
       },
     }, icon(collapsed ? 'caret-right' : 'caret-down'), h('span', {}, title), h('span', { class: 'count' }, list.length));
-    return h('section', { class: 'host-group' }, head, collapsed ? null : h('ul', { class: 'host-list' }, ...list.map(hostRow)));
-  }));
+    return h('section', { class: 'host-group' }, head, collapsed ? null : h('ul', { class: 'host-list' }, ...rows));
+  };
+  const hidden = Object.keys(wslHidden).filter((d) => !distros.has(d));
+  const sources = distros.size > 0 || hidden.length > 0;
+  $('#host-groups').replaceChildren(
+    sources && local.length ? h('h2', { class: 'source-head' }, icon('hard-drives'), 'This PC') : null,
+    ...(sources && names.length === 1 && names[0] === ''
+      ? [h('ul', { class: 'host-list' }, ...groups.get('').map((x, i) => hostRow(x, i)))]
+      : names.map((g) => collapsible(g, g || (names.length > 1 ? 'Ungrouped' : 'All hosts'), groups.get(g), groups.get(g).map((x, i) => hostRow(x, i))))),
+    ...[...[...distros.keys()], ...hidden].sort().map((d) => {
+      const list = (distros.get(d) ?? []).sort(byName);
+      const key = `wsl:${d}`;
+      const collapsed = S.collapsedGroups.includes(key);
+      const dup = wslHidden[d];
+      return h('section', { class: 'wsl-source' },
+        h('h2', { class: 'source-head' }, icon('terminal'), `WSL · ${d}`,
+          h('span', { class: 'tag', title: `Edit ~/.ssh/config inside ${d} to change these` }, 'read-only'),
+          list.length ? h('button', {
+            class: 'icon-btn sm', 'aria-expanded': String(!collapsed), 'aria-label': `${collapsed ? 'Expand' : 'Collapse'} WSL ${d}`,
+            onclick: () => {
+              S.collapsedGroups = collapsed ? S.collapsedGroups.filter((x) => x !== key) : [...S.collapsedGroups, key];
+              persist();
+              renderHosts();
+            },
+          }, icon(collapsed ? 'caret-right' : 'caret-down')) : null),
+        collapsed ? null : h('ul', { class: 'host-list' }, ...list.map((x, i) => hostRow(x, i, true))),
+        dup ? h('p', { class: 'side-note', title: 'Same name, address, user and port as a host in your Windows ~/.ssh/config' },
+          `${dup} same as on this PC, shown once above`) : null);
+    }));
   $('#side-empty').hidden = !hostsLoaded || hosts.length > 0;
   for (const [id, values] of [
     ['#group-options', [...new Set(hosts.map((x) => x.group).filter(Boolean))]],
@@ -344,7 +387,7 @@ function renderWelcome() {
   $('#quick-grid').replaceChildren(
     ...picks.map((x, i) => h('button', { class: 'quick', style: `--i:${i}`, onclick: () => connect(x.alias) },
       avatar(x.alias),
-      h('span', { class: 'quick-meta' }, h('strong', {}, x.alias), h('small', {}, addr(x))),
+      h('span', { class: 'quick-meta' }, h('strong', {}, nameOf(x.alias), wslTag(x.alias)), h('small', {}, addr(x))),
       S.recent[x.alias] ? h('span', { class: 'when' }, relTime(S.recent[x.alias])) : null)),
     h('button', { class: 'quick add', style: `--i:${picks.length}`, onclick: () => openForm(null) }, icon('plus'), 'Add a host'),
   );
@@ -402,7 +445,7 @@ function themeFor(name) {
 }
 
 function paneLabel(p) {
-  return p.kind === 'ssh' ? p.alias : p.kind === 'local' ? 'Local' : p.title;
+  return p.kind === 'ssh' ? nameOf(p.alias) : p.kind === 'local' ? 'Local' : p.title;
 }
 
 function newWorkspace() {
@@ -803,7 +846,7 @@ function updateStatus() {
   $('#sb-rec').hidden = !p?.log;
   $('#sb-bcast').hidden = !active?.broadcast;
   if (!p && active?.kind === 'files') {
-    label.textContent = `Files  ·  ${active.alias}`;
+    label.textContent = `Files  ·  ${fullName(active.alias)}`;
     dot.className = active.dot.className;
     $('#sb-size').textContent = '';
     $('#sb-time').textContent = '';
@@ -817,7 +860,7 @@ function updateStatus() {
     return;
   }
   const x = p.kind === 'ssh' && findHost(p.alias);
-  label.textContent = x ? `${p.alias}  ·  ${addr(x)}` : paneLabel(p);
+  label.textContent = x ? `${fullName(p.alias)}  ·  ${addr(x)}` : paneLabel(p);
   dot.className = `dot ${p.state}`;
   $('#sb-size').textContent = `${p.term.cols}×${p.term.rows}`;
   $('#sb-time').textContent = p.state === 'live' ? duration(Date.now() - p.started)
@@ -1175,7 +1218,7 @@ async function editTunnel(t) {
     sub: 'Runs ssh -N in the background. Password logins are not supported here; use a key or agent.',
     fields: [
       { name: 'name', label: 'Name', value: t?.name, placeholder: 'Prod database' },
-      { name: 'alias', label: 'Through host', type: 'select', options: hosts.map((x) => [x.alias, x.alias]), value: t?.alias ?? hosts[0].alias, span: 1 },
+      { name: 'alias', label: 'Through host', type: 'select', options: hosts.map((x) => [x.alias, fullName(x.alias)]), value: t?.alias ?? hosts[0].alias, span: 1 },
       { name: 'kind', label: 'Direction', type: 'seg', options: [['local', 'Local → remote'], ['remote', 'Remote → local']], value: t?.kind ?? 'local', span: 1 },
       { name: 'spec', label: 'Forward', value: t?.spec, placeholder: '5432 localhost:5432', help: 'Local: localPort targetHost:targetPort (target as seen from the server). Remote: remotePort localHost:localPort.' },
       { name: 'autostart', label: 'Start when Hostdeck opens', type: 'check', value: t?.autostart },
@@ -1448,7 +1491,7 @@ async function openEntry(ws, side, e) {
 function rowMenu(ws, side, e, at) {
   openMenu(at, [
     e.dir ? { icon: 'folder-open', label: 'Open', run: () => openEntry(ws, side, e) }
-      : { icon: side === 'local' ? 'upload-simple' : 'download-simple', label: side === 'local' ? `Upload to ${ws.alias}` : 'Download to this computer', run: () => transfer(ws, side, e) },
+      : { icon: side === 'local' ? 'upload-simple' : 'download-simple', label: side === 'local' ? `Upload to ${fullName(ws.alias)}` : 'Download to this computer', run: () => transfer(ws, side, e) },
     side === 'remote' && !e.dir && { icon: 'download-simple', label: 'Download to…', run: () => saveAs(ws, e) },
     { icon: 'text-t', label: 'Rename', run: () => rename(ws, side, e) },
     { icon: 'copy', label: 'Copy path', run: async () => copyText(side === 'local' ? await invoke('local_join', { dir: ws.files.local.path, name: e.name }) : rjoin(ws.files.remote.path, e.name), 'Path copied') },
@@ -1649,14 +1692,14 @@ function renderAgents() {
   $('[data-view="agents"]', $('.side-scroll')).classList.toggle('agents-off', !S.agents.enabled);
   $('#agent-hosts').replaceChildren(...hosts.map((x) => {
     const level = S.agents.hosts[x.alias] ?? 'off';
-    const seg = h('div', { class: 'seg mini', role: 'radiogroup', 'aria-label': `Agent access for ${x.alias}` },
+    const seg = h('div', { class: 'seg mini', role: 'radiogroup', 'aria-label': `Agent access for ${fullName(x.alias)}` },
       ...ACCESS.map(([v, l]) => h('button', {
         type: 'button', role: 'radio', 'data-v': v, 'aria-checked': String(v === level), class: `lvl-${v}`,
         onclick: () => setAgentAccess(x.alias, v),
       }, l)));
     return h('li', { class: 'item agent-host' },
       avatar(x.alias),
-      h('div', { class: 'item-main' }, h('div', { class: 'item-title' }, x.alias), h('div', { class: 'item-sub mono' }, addr(x))),
+      h('div', { class: 'item-main' }, h('div', { class: 'item-title' }, nameOf(x.alias), wslTag(x.alias)), h('div', { class: 'item-sub mono' }, addr(x))),
       seg);
   }));
   loadAgentLog();
@@ -1722,10 +1765,11 @@ function renderSettings() {
   $('#s-copysel').checked = st.copyOnSelect;
   $('#s-rclick').checked = st.rightClickPaste;
   $('#s-reconnect').checked = st.autoReconnect;
+  $('#s-update').checked = st.updateCheck;
 }
 $('#s-font').addEventListener('input', (e) => { S.settings.fontSize = +e.target.value; applySettings(); });
 $('#s-cursor').addEventListener('click', (e) => { const v = e.target.closest('button')?.dataset.v; if (v) { S.settings.cursorStyle = v; applySettings(); } });
-for (const [id, key] of [['#s-blink', 'cursorBlink'], ['#s-copysel', 'copyOnSelect'], ['#s-rclick', 'rightClickPaste'], ['#s-reconnect', 'autoReconnect']]) {
+for (const [id, key] of [['#s-blink', 'cursorBlink'], ['#s-copysel', 'copyOnSelect'], ['#s-rclick', 'rightClickPaste'], ['#s-reconnect', 'autoReconnect'], ['#s-update', 'updateCheck']]) {
   $(id).addEventListener('change', (e) => { S.settings[key] = e.target.checked; applySettings(); });
 }
 function openSettings() { renderSettings(); renderSync(); $('#settings').showModal(); }
@@ -1734,6 +1778,26 @@ $('#settings').addEventListener('close', () => focusedPane()?.term.focus());
 function zoom(delta) {
   S.settings.fontSize = delta ? Math.min(24, Math.max(10, S.settings.fontSize + delta)) : 14;
   applySettings();
+}
+
+// ================= update check =================
+const RELEASES = 'https://github.com/AkhlaqShaikh1/hostdeck/releases';
+const newerVersion = (a, b) => {
+  const [x, y] = [a, b].map((v) => v.split('.').map(Number));
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
+};
+// Once per launch, only the latest release's tag is used; the link is built here, never taken from the response.
+async function checkUpdate() {
+  if (!S.settings.updateCheck) return;
+  try {
+    const r = await fetch('https://api.github.com/repos/AkhlaqShaikh1/hostdeck/releases/latest');
+    if (!r.ok) return;
+    const tag = /^v?(\d+\.\d+\.\d+)$/.exec(String((await r.json()).tag_name ?? ''))?.[1];
+    if (tag && newerVersion(tag, await window.__TAURI__.app.getVersion())) {
+      toast(`Hostdeck ${tag} is available`, 'ok', { label: 'Download', sticky: true, run: () => opener.openUrl(`${RELEASES}/tag/v${tag}`) });
+    }
+  } catch { /* offline: try again next launch */ }
 }
 
 // ================= command palette =================
@@ -1797,7 +1861,7 @@ $('#palette').addEventListener('close', () => {
 function renderPalette() {
   const q = $('#palette-input').value.trim();
   const hostOpts = hosts.map((x) => {
-    const m = fuzzy(q, x.alias) ?? (q && (fuzzy(q, addr(x)) || fuzzy(q, x.group ?? '')) ? { score: 5, idx: [] } : null);
+    const m = fuzzy(q, nameOf(x.alias)) ?? (q && (fuzzy(q, addr(x)) || fuzzy(q, x.group ?? '')) ? { score: 5, idx: [] } : null);
     return m && { kind: 'host', x, m, sort: m.score + (isFav(x.alias) ? 3 : 0) + (S.recent[x.alias] ? 2 : 0) };
   }).filter(Boolean).sort((a, b) => b.sort - a.sort || (S.recent[b.x.alias] ?? 0) - (S.recent[a.x.alias] ?? 0));
   const snipOpts = q && !filesPick ? S.snippets.map((s) => { const m = fuzzy(q, s.name); return m && { kind: 'snippet', s, m }; }).filter(Boolean) : [];
@@ -1815,7 +1879,7 @@ function renderPalette() {
     for (const o of list) rows.push(h('li', { class: 'opt', role: 'option', id: `opt-${i}`, 'data-i': i++ }, ...render(o)));
   };
   group(filesPick ? 'Browse files on' : 'Connect', hostOpts, (o) => [avatar(o.x.alias),
-    h('div', { class: 'opt-main' }, h('div', {}, highlight(o.x.alias, o.m.idx)), h('small', {}, addr(o.x) + (o.x.group ? `  ·  ${o.x.group}` : ''))),
+    h('div', { class: 'opt-main' }, h('div', {}, highlight(nameOf(o.x.alias), o.m.idx), wslTag(o.x.alias)), h('small', {}, addr(o.x) + (o.x.group ? `  ·  ${o.x.group}` : ''))),
     isFav(o.x.alias) ? icon('star-fill') : null]);
   group('Snippets', snipOpts, (o) => [h('span', { class: 'op-icon' }, icon('play')),
     h('div', { class: 'opt-main' }, h('div', {}, highlight(o.s.name, o.m.idx)), h('small', {}, o.s.command.split('\n')[0]))]);
@@ -1933,4 +1997,5 @@ window.addEventListener('keydown', (e) => {
   await loadHosts();
   loadKeys();
   for (const t of S.tunnels) if (t.autostart) startTunnel(t);
+  checkUpdate();
 })();

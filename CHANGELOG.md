@@ -3,6 +3,16 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Update notice: on startup Hostdeck asks GitHub for the latest release and shows a "Download" prompt when a newer version exists. Turn it off in Settings.
+
+### Changed
+
+- WSL hosts get their own read-only "WSL · <distro>" section below "This PC" and show their plain name with a distro tag elsewhere. A WSL host identical to a Windows host (same name, address, user and port) is shown once.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

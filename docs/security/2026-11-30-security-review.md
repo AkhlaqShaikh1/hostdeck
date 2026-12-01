@@ -158,6 +158,12 @@ On Windows the app lists hosts from each WSL distro's `~/.ssh/config` (via `wsl.
 
 **Regression tests:** `wsl_hosts_are_prefixed_and_routed_through_wsl`, `access_levels` (WSL keys).
 
+### HD-12: Update check (`api.github.com`) (Accepted)
+
+On startup the UI fetches `https://api.github.com/repos/AkhlaqShaikh1/hostdeck/releases/latest` (CSP `connect-src` allows only that origin besides IPC). The request carries no app data. Only `tag_name` is used: it must match `^v?\d+\.\d+\.\d+$`, is shown with `textContent`, and the download link is built from the fixed releases URL, never taken from the response. A spoofed or hostile response can at most show a false "new version" notice that opens the real releases page. Failures are silent. The check can be turned off in Settings (`updateCheck`).
+
+**Regression tests:** none automated (frontend has no test harness). Verified by hand: newer tag shows the notice, same or older tag shows nothing, offline is silent.
+
 ## 4. Controls verified as working
 
 - **`~/.ssh/config` writes** validate every field, refuse newlines and quotes (which would allow directive injection), back up to `config.bak`, and preserve unknown lines. *Tests:* `sshconfig::tests::*`.
