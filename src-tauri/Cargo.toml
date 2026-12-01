@@ -1,6 +1,6 @@
 [package]
 name = "hostdeck"
-version = "0.1.1"
+version = "0.2.0"
 description = "Desktop SSH host manager backed by ~/.ssh/config"
 license = "MIT"
 edition = "2021"

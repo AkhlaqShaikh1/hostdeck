@@ -113,8 +113,10 @@ pub fn open_session(
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
-    let mut cmd = CommandBuilder::new("ssh");
-    cmd.args(["--", &alias]); // `--` so an alias can never be read as an ssh option
+    let (ssh, alias) = sshconfig::ssh_cmd(&alias);
+    let mut cmd = CommandBuilder::new(ssh[0]);
+    cmd.args(&ssh[1..]);
+    cmd.args(["--", alias]); // `--` so an alias can never be read as an ssh option
     spawn(app, &state, cmd, cols, rows, on_data)
 }
 

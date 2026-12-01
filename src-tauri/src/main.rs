@@ -17,6 +17,14 @@ fn list_hosts() -> Result<Vec<Host>, String> {
     sshconfig::list(&sshconfig::path()).map_err(|e| e.to_string())
 }
 
+/// Separate from list_hosts: starting a cold WSL distro can take seconds.
+#[tauri::command]
+async fn list_wsl_hosts() -> Vec<Host> {
+    tauri::async_runtime::spawn_blocking(tools::list_wsl_hosts)
+        .await
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 fn save_host(original: Option<String>, host: Host) -> Result<(), String> {
     sshconfig::save(&sshconfig::path(), original.as_deref(), &host)
@@ -64,6 +72,7 @@ fn main() {
         .manage(sync::SyncKey::default())
         .invoke_handler(tauri::generate_handler![
             list_hosts,
+            list_wsl_hosts,
             save_host,
             delete_host,
             paths,

@@ -3,7 +3,19 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-01
+
+### Added
+
+- WSL hosts on Windows: hosts from each WSL distro's `~/.ssh/config` show in a `WSL: <distro>` group and connect through that distro's ssh (terminal, SFTP, tunnels, AI agents). They are read-only in Hostdeck.
+- The Windows `.exe` uninstaller asks whether to delete Hostdeck data (settings, session logs, agent files). `~/.ssh` is never removed.
+- Release workflow can sign Windows installers with SignPath once configured (see the code signing policy in the README).
+
+### Security
+
+- HD-11: WSL routing only for clean `wsl:<distro>:<alias>` names, `wsl:` aliases reserved, agent policy keyed by the full WSL name.
+
+## [0.1.1]
 
 ### Security
 

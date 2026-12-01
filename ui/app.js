@@ -225,6 +225,8 @@ let hosts = [];
 let hostsLoaded = false;
 const findHost = (alias) => hosts.find((x) => x.alias === alias);
 const isFav = (alias) => S.fav.includes(alias);
+// WSL hosts come as `wsl:<distro>:<alias>` and are read-only (the distro's own ~/.ssh/config)
+const wslOf = (alias) => /^wsl:([^:]+):(.+)$/.exec(alias);
 
 async function loadHosts() {
   try {
@@ -234,6 +236,8 @@ async function loadHosts() {
     hosts = [];
     $('#side-empty p').textContent = `Could not read ~/.ssh/config: ${e}`;
   }
+  renderHosts(); // show Windows hosts now; WSL may need seconds to start
+  hosts = hosts.concat(await invoke('list_wsl_hosts').catch(() => []));
   hostsLoaded = true;
   S.fav = S.fav.filter(findHost);
   for (const a of Object.keys(S.recent)) if (!findHost(a)) delete S.recent[a];
@@ -251,7 +255,7 @@ function hostRow(x, i) {
   }, icon(isFav(x.alias) ? 'star-fill' : 'star'));
   const li = h('li', {
     class: `host${liveTab ? ' live' : ''}`, tabindex: '0', style: `--i:${i}`,
-    title: `Double-click to connect: ssh ${x.alias}`,
+    title: `Double-click to connect: ${sshCommand(x.alias)}`,
     ondblclick: () => connect(x.alias),
     onkeydown: (e) => { if (e.key === 'Enter' && e.target === li) connect(x.alias); },
     oncontextmenu: (e) => { e.preventDefault(); hostMenu(x, { x: e.clientX, y: e.clientY }, li); },
@@ -269,19 +273,26 @@ function hostRow(x, i) {
   return li;
 }
 
+function sshCommand(alias) {
+  const w = wslOf(alias);
+  return w ? `wsl -d ${w[1]} ssh ${w[2]}` : `ssh ${alias}`;
+}
+
 function hostMenu(x, anchor, li) {
   li.classList.add('menu-open');
   openMenu(anchor, [
     { icon: 'plugs-connected', label: 'Connect', run: () => connect(x.alias) },
     active && { icon: 'columns', label: 'Connect in split', run: () => split('row', { kind: 'ssh', alias: x.alias }) },
     { icon: 'folder-open', label: 'Browse files', run: () => openFiles(x.alias) },
-    { icon: 'copy', label: 'Copy ssh command', run: () => copyText(`ssh ${x.alias}`, 'Copied ssh command') },
-    { icon: 'key', label: 'Install a public key…', run: () => installKeyFlow(x.alias) },
-    '-',
-    { icon: 'pencil-simple', label: 'Edit', run: () => openForm(x) },
-    { icon: 'copy', label: 'Duplicate', run: () => openForm({ ...x, alias: `${x.alias}-copy` }, true) },
-    '-',
-    { icon: 'trash', label: 'Delete', danger: true, run: () => deleteHost(x) },
+    { icon: 'copy', label: 'Copy ssh command', run: () => copyText(sshCommand(x.alias), 'Copied ssh command') },
+    ...(wslOf(x.alias) ? [] : [
+      { icon: 'key', label: 'Install a public key…', run: () => installKeyFlow(x.alias) },
+      '-',
+      { icon: 'pencil-simple', label: 'Edit', run: () => openForm(x) },
+      { icon: 'copy', label: 'Duplicate', run: () => openForm({ ...x, alias: `${x.alias}-copy` }, true) },
+      '-',
+      { icon: 'trash', label: 'Delete', danger: true, run: () => deleteHost(x) },
+    ]),
   ], () => li.classList.remove('menu-open'));
 }
 
@@ -319,7 +330,7 @@ function renderHosts() {
   $('#side-empty').hidden = !hostsLoaded || hosts.length > 0;
   for (const [id, values] of [
     ['#group-options', [...new Set(hosts.map((x) => x.group).filter(Boolean))]],
-    ['#alias-options', hosts.map((x) => x.alias)],
+    ['#alias-options', hosts.filter((x) => !wslOf(x.alias)).map((x) => x.alias)],
   ]) $(id).replaceChildren(...values.map((v) => h('option', { value: v })));
   renderWelcome();
   updateStatus();
@@ -1221,7 +1232,7 @@ async function installKeyFlow(alias, keyName) {
     sub: 'Appends the key to ~/.ssh/authorized_keys on the server. You may be asked for the password once.',
     ok: 'Install',
     fields: [
-      { name: 'alias', label: 'Host', type: 'select', options: hosts.map((x) => [x.alias, x.alias]), value: alias ?? hosts[0]?.alias, span: 1 },
+      { name: 'alias', label: 'Host', type: 'select', options: hosts.filter((x) => !wslOf(x.alias)).map((x) => [x.alias, x.alias]), value: alias ?? hosts[0]?.alias, span: 1 },
       { name: 'key', label: 'Key', type: 'select', options: pubs, value: keyName ?? pubs[0][0], span: 1 },
     ],
     submit: (v) => openTool(`Install key → ${v.alias}`, 'copy_id_session', { alias: v.alias, key: v.key }),

@@ -148,6 +148,16 @@ Session logging is opt-in per session and writes raw output to `Documents/Hostde
 
 Hostdeck does not call the affected glib API, and glib is not in the Windows build (`cargo tree -i glib --target x86_64-pc-windows-msvc` is empty). The fix (glib 0.20) needs Tauri to move off gtk-rs 0.18, so the matching Dependabot alert is dismissed as tolerable risk until then. The CI `audit` job fails on any future vulnerability, and Dependabot tracks upgrades. The vendored front-end libraries (xterm 5.5.0, addon-fit 0.10.0, addon-search 0.15.0, addon-web-links 0.11.0) have no known advisories as of this review.
 
+### HD-11: WSL hosts (`list_wsl_hosts`, `wsl:<distro>:<alias>`) (Accepted)
+
+On Windows the app lists hosts from each WSL distro's `~/.ssh/config` (via `wsl.exe -l -q` and `wsl.exe -d <distro> -e sh -c "cat ~/.ssh/config"`) and connects with `wsl.exe -d <distro> -e ssh -- <alias>`. The distro config is user-owned, same trust as the Windows one. Controls:
+- `sshconfig::ssh_cmd` routes to WSL only when both distro and alias pass `is_safe_alias` (`[A-Za-z0-9._-]`, no leading `-`). Anything else is a plain Windows alias after `--`. `-e` bypasses the distro's shell.
+- WSL hosts are read-only. `save` rejects aliases starting with `wsl:`, so a Windows host cannot pose as one. The UI hides edit, delete and key install for them.
+- AI agents can use them only when shared. Policy is keyed by the full `wsl:<distro>:<alias>`, so sharing a WSL host never grants a same-named Windows host, or the reverse. The MCP server starts WSL only when a WSL host is shared. `run_command` arguments reach the distro's ssh unchanged through `wsl.exe -e` (verified with quotes, `$`, backticks and backslashes).
+- Killing `wsl.exe` also kills the Linux-side ssh, so closing a tab, tunnel or SFTP session leaves nothing running.
+
+**Regression tests:** `wsl_hosts_are_prefixed_and_routed_through_wsl`, `access_levels` (WSL keys).
+
 ## 4. Controls verified as working
 
 - **`~/.ssh/config` writes** validate every field, refuse newlines and quotes (which would allow directive injection), back up to `config.bak`, and preserve unknown lines. *Tests:* `sshconfig::tests::*`.

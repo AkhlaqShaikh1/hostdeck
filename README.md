@@ -44,6 +44,17 @@ The Agents view shows the exact command for your install. Its tools are `list_ho
 
 Download an installer from [Releases](../../releases), or build from source.
 
+### Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+Windows installers (`.msi`, `-setup.exe`) are built from this repository by GitHub Actions and signed only after a maintainer approves each release.
+
+- Committers and reviewers: [Members](https://github.com/AkhlaqShaikh1/hostdeck/graphs/contributors)
+- Approvers: [Owners](https://github.com/AkhlaqShaikh1)
+
+**Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Hostdeck connects only to the SSH hosts you configure. Sync writes an encrypted file to a folder you choose. The installer may download Microsoft WebView2 if it is missing.
+
 ### Build from source
 
 Prerequisites:

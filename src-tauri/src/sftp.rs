@@ -75,21 +75,23 @@ pub async fn sftp_open(state: State<'_, Sftps>, alias: String) -> Result<(u32, S
 /// Start `ssh -s <alias> sftp` and run the SFTP handshake over its stdio.
 /// The returned child must be kept alive (it is killed on drop).
 pub async fn connect(alias: &str) -> Result<(SftpSession, Child), String> {
-    let mut cmd = Command::new("ssh");
-    cmd.args([
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ServerAliveInterval=30",
-        "-s",
-        "--",
-        alias,
-        "sftp",
-    ])
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
+    let (ssh, alias) = crate::sshconfig::ssh_cmd(alias);
+    let mut cmd = Command::new(ssh[0]);
+    cmd.args(&ssh[1..])
+        .args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ServerAliveInterval=30",
+            "-s",
+            "--",
+            alias,
+            "sftp",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = cmd

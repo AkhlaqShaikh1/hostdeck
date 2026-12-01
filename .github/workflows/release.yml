@@ -15,6 +15,9 @@ jobs:
       matrix:
         os: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Windows installers are signed by SignPath once its secrets exist; until then they ship unsigned
+      SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -35,6 +38,33 @@ jobs:
 
       - name: Build installers
         run: cargo tauri build
+
+      # SignPath signs the uploaded zip (msi/*.msi, nsis/*-setup.exe) and the signed copies
+      # overwrite the unsigned ones in place. See .github/signpath/artifact-configuration.xml.
+      - name: Upload unsigned Windows installers
+        id: unsigned
+        if: runner.os == 'Windows' && env.SIGNPATH == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+      - name: Sign Windows installers (SignPath)
+        if: runner.os == 'Windows' && env.SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          # approve the request in SignPath within 5 h (jobs are killed at 6 h)
+          wait-for-completion-timeout-in-seconds: 18000
+          output-artifact-directory: src-tauri/target/release/bundle
 
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:

@@ -32,6 +32,7 @@ const FIELDS: [&str; 7] = [
     "ServerAliveInterval",
 ];
 const GROUP_TAG: &str = "# hostdeck: group=";
+const WSL: &str = "wsl:";
 
 impl Host {
     fn field(&self, key: &str) -> &str {
@@ -260,6 +261,9 @@ fn validate(h: &Host) -> Result<(), String> {
     {
         return Err("Alias must be one word without * ? ! # \" or a leading -".into());
     }
+    if h.alias.starts_with(WSL) {
+        return Err("Aliases starting with wsl: are reserved for WSL hosts".into());
+    }
     if h.host_name.is_empty() {
         return Err("HostName is required".into());
     }
@@ -355,6 +359,35 @@ pub fn list(path: &Path) -> io::Result<Vec<Host>> {
     Ok(parse(&read(path)?).iter().filter_map(host_of).collect())
 }
 
+/// Hosts from a WSL distro's ~/.ssh/config, keyed `wsl:<distro>:<alias>` so they never clash
+/// with Windows aliases. Read-only: the app never writes a distro's config.
+pub fn wsl_hosts(distro: &str, text: &str) -> Vec<Host> {
+    if !is_safe_alias(distro) {
+        return vec![];
+    }
+    parse(text)
+        .iter()
+        .filter_map(host_of)
+        .filter(|h| is_safe_alias(&h.alias))
+        .map(|h| Host {
+            alias: format!("{WSL}{distro}:{}", h.alias),
+            group: format!("WSL: {distro}"),
+            ..h
+        })
+        .collect()
+}
+
+/// Program and leading args that run ssh for `alias`, plus the alias ssh itself should get.
+/// A `wsl:<distro>:<alias>` host runs the distro's own ssh, so its config, keys and agent apply.
+pub fn ssh_cmd(alias: &str) -> (Vec<&str>, &str) {
+    match alias.strip_prefix(WSL).and_then(|r| r.split_once(':')) {
+        Some((distro, a)) if is_safe_alias(distro) && is_safe_alias(a) => {
+            (vec!["wsl.exe", "-d", distro, "-e", "ssh"], a)
+        }
+        _ => (vec!["ssh"], alias),
+    }
+}
+
 /// Add (original = None) or update/rename the host whose alias is `original`.
 pub fn save(path: &Path, original: Option<&str>, host: &Host) -> Result<(), String> {
     let mut host = host.clone();
@@ -430,6 +463,46 @@ mod tests {
         let p = dir.join("config");
         fs::write(&p, text).unwrap();
         p
+    }
+
+    #[test]
+    fn wsl_hosts_are_prefixed_and_routed_through_wsl() {
+        let hosts = wsl_hosts(
+            "Ubuntu",
+            "Host web
+    HostName 1.2.3.4
+Host bad:name
+    HostName x
+Host *
+    User me
+",
+        );
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].alias, "wsl:Ubuntu:web");
+        assert_eq!(hosts[0].host_name, "1.2.3.4");
+        assert_eq!(hosts[0].group, "WSL: Ubuntu");
+        assert!(wsl_hosts(
+            "-d",
+            "Host web
+"
+        )
+        .is_empty());
+
+        assert_eq!(
+            ssh_cmd("wsl:Ubuntu:web"),
+            (vec!["wsl.exe", "-d", "Ubuntu", "-e", "ssh"], "web")
+        );
+        assert_eq!(ssh_cmd("web"), (vec!["ssh"], "web"));
+        // anything not a clean distro/alias pair stays a plain (Windows) alias
+        assert_eq!(ssh_cmd("wsl:-x:web").0, ["ssh"]);
+        assert_eq!(ssh_cmd("wsl:Ubuntu:-oProxyCommand=x").0, ["ssh"]);
+
+        let h = Host {
+            alias: "wsl:Ubuntu:web".into(),
+            host_name: "h".into(),
+            ..Default::default()
+        };
+        assert!(save(&tmp("wsl-reserved", ""), None, &h).is_err());
     }
 
     #[test]

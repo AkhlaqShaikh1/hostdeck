@@ -23,6 +23,43 @@ fn quiet(mut cmd: Command) -> Command {
     cmd
 }
 
+/// Hosts from every installed WSL distro's ~/.ssh/config. Empty off Windows or without WSL.
+pub fn list_wsl_hosts() -> Vec<Host> {
+    let wsl = |args: &[&str]| {
+        quiet(Command::new("wsl.exe"))
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| o.stdout)
+    };
+    if !cfg!(windows) {
+        return vec![];
+    }
+    let Some(raw) = wsl(&["-l", "-q"]) else {
+        return vec![];
+    };
+    // `wsl -l` prints UTF-16LE (UTF-8 when WSL_UTF8=1 is set)
+    let names = if raw.len() > 1 && raw[1] == 0 {
+        let wide: Vec<u16> = raw
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&wide)
+    } else {
+        String::from_utf8_lossy(&raw).into_owned()
+    };
+    names
+        .lines()
+        .map(|l| l.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}' || c == '\0'))
+        .filter(|d| sshconfig::is_safe_alias(d) && !d.starts_with("docker-desktop"))
+        .flat_map(|d| {
+            let text = wsl(&["-d", d, "-e", "sh", "-c", "cat ~/.ssh/config"]).unwrap_or_default();
+            sshconfig::wsl_hosts(d, &String::from_utf8_lossy(&text))
+        })
+        .collect()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Key {
@@ -307,22 +344,24 @@ pub fn start_tunnel(
     }
     // ssh -L wants `port:host:port`
     let arg = spec.replacen(' ', ":", 1);
-    let mut cmd = quiet(Command::new("ssh"));
-    cmd.args([
-        "-N",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ExitOnForwardFailure=yes",
-        "-o",
-        "ServerAliveInterval=30",
-        flag,
-        &arg,
-        "--",
-        &alias,
-    ])
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped());
+    let (ssh, alias) = sshconfig::ssh_cmd(&alias);
+    let mut cmd = quiet(Command::new(ssh[0]));
+    cmd.args(&ssh[1..])
+        .args([
+            "-N",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=30",
+            flag,
+            &arg,
+            "--",
+            alias,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("could not start ssh: {e}"))?;

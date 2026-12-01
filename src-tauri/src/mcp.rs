@@ -211,21 +211,23 @@ fn cap(s: &[u8]) -> String {
 }
 
 async fn run_command(host: &str, command: &str, timeout: u64) -> Result<String, String> {
-    let mut cmd = tokio::process::Command::new("ssh");
-    cmd.args([
-        "-T",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=15",
-        "--",
-        host,
-        command,
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
+    let (ssh, host) = sshconfig::ssh_cmd(host);
+    let mut cmd = tokio::process::Command::new(ssh[0]);
+    cmd.args(&ssh[1..])
+        .args([
+            "-T",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=15",
+            "--",
+            host,
+            command,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let child = cmd
@@ -255,7 +257,16 @@ async fn call(policy: &Policy, name: &str, args: &Value) -> Result<String, Strin
             if !policy.enabled {
                 return Err(policy.require("", Access::Read).unwrap_err());
             }
-            let hosts = sshconfig::list(&sshconfig::path()).map_err(|e| e.to_string())?;
+            let mut hosts = sshconfig::list(&sshconfig::path()).map_err(|e| e.to_string())?;
+            // only start WSL when a WSL host is actually shared
+            if policy
+                .hosts
+                .iter()
+                .any(|(k, &a)| k.starts_with("wsl:") && a != Access::Off)
+            {
+                let wsl = tauri::async_runtime::spawn_blocking(crate::tools::list_wsl_hosts);
+                hosts.extend(wsl.await.unwrap_or_default());
+            }
             let shared: Vec<Value> = hosts
                 .into_iter()
                 .filter_map(|h| {
@@ -478,7 +489,7 @@ mod tests {
 
     fn policy() -> Policy {
         Policy::from_state(
-            &json!({ "agents": { "enabled": true, "hosts": { "web": "full", "db": "read", "old": "off" } } }),
+            &json!({ "agents": { "enabled": true, "hosts": { "web": "full", "db": "read", "old": "off", "wsl:Ubuntu:box": "read" } } }),
         )
     }
 
@@ -496,6 +507,11 @@ mod tests {
             .unwrap_err()
             .contains("not shared"));
         assert!(p.require("unknown", Access::Read).is_err());
+        // WSL hosts are policed by their full `wsl:<distro>:<alias>` key, never the bare alias
+        assert!(p.require("wsl:Ubuntu:box", Access::Read).is_ok());
+        assert!(p.require("wsl:Ubuntu:box", Access::Full).is_err());
+        assert!(p.require("box", Access::Read).is_err());
+        assert!(p.require("wsl:Debian:box", Access::Read).is_err());
         let off = Policy::from_state(
             &json!({ "agents": { "enabled": false, "hosts": { "web": "full" } } }),
         );
