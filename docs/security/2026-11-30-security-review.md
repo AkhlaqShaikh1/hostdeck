@@ -164,6 +164,21 @@ On startup the UI fetches `https://api.github.com/repos/AkhlaqShaikh1/hostdeck/r
 
 **Regression tests:** none automated (frontend has no test harness). Verified by hand: newer tag shows the notice, same or older tag shows nothing, offline is silent.
 
+### HD-13: Interactive agent commands (`run_interactive`) (Accepted, user-approved)
+
+Added in 0.4.0. An agent can ask to run a command that needs a TTY or the user's input, typically `sudo` with a password prompt. Threats considered: an agent (or a prompt injection it read) getting root without the user noticing, capturing the password, or approving its own request.
+- Off by default. It needs the agent master switch, Full access on the host, and a separate "Allow interactive commands" switch that asks for confirmation. Agent permissions stay out of sync.
+- `hostdeck mcp` only inserts a row into `agent_requests` (in hostdeck.db). It never spawns ssh for these. Commands over 4000 bytes or containing NUL are refused before queuing.
+- The GUI shows each request in a modal with the client name, host and full command, rendered with `textContent`. **Deny has focus**, so an Enter meant for a terminal never approves. Esc and closing the dialog both deny.
+- Approval goes through `agent_request_run(id)`. Host and command are read from the database, never from the webview. The policy is checked again at that moment, and a downgrade in the meantime denies the request. `claim_request` moves `pending` to `running` atomically, so a request runs at most once. Requests older than 15 minutes, or expired by the agent's timeout, cannot be claimed.
+- The command runs as `ssh -t -- <alias> <command>` in a normal visible tab. The user types any password there. The agent gets the exit code and the last 64 KB of output, with escape sequences removed. Passwords are not echoed, so they are not in the output. Anything else the user types into that tab and the server echoes **is** returned to the agent, and the approval dialog says so.
+- The tab banner strips control characters from agent-supplied text before writing it to xterm.
+- Every call, including refusals, is written to `agent_log` with the command as `detail`.
+
+Residual risk: once approved, the command runs with whatever privileges the user unlocks, such as `sudo`. The user must read the command before approving. The approval is the control.
+
+**Regression tests:** `mcp::tests::interactive_requests_need_opt_in_and_user_approval`, `db::tests::agent_requests_lifecycle`, `db::tests::migrates_v1_database_to_v2`, `pty::tests::plain_text_strips_terminal_codes`. Plus an end-to-end run with the built `hostdeck mcp` and the GUI driven over CDP: approve, deny, Esc, policy downgrade, timeout, and logging.
+
 ## 4. Controls verified as working
 
 - **`~/.ssh/config` writes** validate every field, refuse newlines and quotes (which would allow directive injection), back up to `config.bak`, and preserve unknown lines. *Tests:* `sshconfig::tests::*`.
@@ -177,7 +192,7 @@ On startup the UI fetches `https://api.github.com/repos/AkhlaqShaikh1/hostdeck/r
 
 ## 5. Recommendations (not yet implemented)
 
-1. Optional per-call approval prompt in the GUI for agent `run_command` (requires GUI↔MCP IPC).
+1. Optional per-call approval prompt for agent `run_command` too. The GUI↔MCP channel now exists (`agent_requests`, see HD-13).
 2. Split Tauri capabilities per window and scope `opener` reveal paths.
 3. Code-sign Windows and macOS release artifacts, and publish SHA-256 checksums with releases.
 4. Let users raise the Argon2 cost for sync.

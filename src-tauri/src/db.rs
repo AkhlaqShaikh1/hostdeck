@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, Transaction};
 use serde_json::{json, Map, Value};
 use std::{path::Path, time::Duration};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE kv (
@@ -56,6 +56,21 @@ CREATE TABLE agent_log (
 CREATE INDEX agent_log_ts ON agent_log (ts DESC);
 ";
 
+/// v2: commands an agent asked to run in a visible terminal, approved by the user in the GUI.
+const SCHEMA_V2: &str = "
+CREATE TABLE agent_requests (
+    id        INTEGER PRIMARY KEY,
+    ts        INTEGER NOT NULL,             -- unix ms
+    client    TEXT NOT NULL,
+    host      TEXT NOT NULL,
+    command   TEXT NOT NULL,
+    status    TEXT NOT NULL DEFAULT 'pending'
+              CHECK (status IN ('pending', 'running', 'done', 'denied', 'expired')),
+    exit_code INTEGER,
+    output    TEXT NOT NULL DEFAULT ''
+) STRICT;
+";
+
 /// Keys stored in their own tables; everything else in the document goes to `kv`.
 const TABLED: [&str; 5] = ["snippets", "tunnels", "fav", "recent", "agents"];
 
@@ -82,8 +97,13 @@ fn migrate(conn: &mut Connection, dir: &Path) -> Result<(), String> {
         return Ok(());
     }
     let tx = conn.transaction().map_err(e)?;
-    tx.execute_batch(SCHEMA_V1).map_err(e)?;
-    import_legacy(&tx, dir)?;
+    if version < 1 {
+        tx.execute_batch(SCHEMA_V1).map_err(e)?;
+        import_legacy(&tx, dir)?;
+    }
+    if version < 2 {
+        tx.execute_batch(SCHEMA_V2).map_err(e)?;
+    }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
         .map_err(e)?;
     tx.commit().map_err(e)?;
@@ -188,6 +208,9 @@ fn write_tx(tx: &Transaction, doc: &Value) -> Result<(), String> {
         "enabled".into(),
         json!(agents["enabled"].as_bool() == Some(true)),
     );
+    if let Some(i) = agents["interactive"].as_bool() {
+        agent_kv.insert("interactive".into(), json!(i));
+    }
     if let Some(f) = agents["folder"].as_str() {
         agent_kv.insert("folder".into(), json!(f));
     }
@@ -315,9 +338,159 @@ pub fn read_log(conn: &Connection, limit: usize) -> Result<Vec<Value>, String> {
     Ok(rows)
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Queue a command an agent wants to run in a visible terminal. Returns the request id.
+pub fn insert_request(
+    conn: &Connection,
+    client: &str,
+    host: &str,
+    command: &str,
+) -> Result<i64, String> {
+    conn.execute(
+        "INSERT INTO agent_requests (ts, client, host, command) VALUES (?1, ?2, ?3, ?4)",
+        params![now_ms(), client, host, command],
+    )
+    .map_err(e)?;
+    Ok(conn.last_insert_rowid())
+}
+
+fn request_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
+    Ok(
+        json!({ "id": r.get::<_, i64>(0)?, "ts": r.get::<_, i64>(1)?, "client": r.get::<_, String>(2)?,
+               "host": r.get::<_, String>(3)?, "command": r.get::<_, String>(4)?, "status": r.get::<_, String>(5)?,
+               "exitCode": r.get::<_, Option<i64>>(6)?, "output": r.get::<_, String>(7)? }),
+    )
+}
+
+const REQUEST_COLS: &str = "id, ts, client, host, command, status, exit_code, output";
+
+pub fn get_request(conn: &Connection, id: i64) -> Result<Value, String> {
+    conn.query_row(
+        &format!("SELECT {REQUEST_COLS} FROM agent_requests WHERE id = ?1"),
+        [id],
+        request_row,
+    )
+    .map_err(e)
+}
+
+/// Pending requests younger than `max_age_ms`, oldest first.
+pub fn pending_requests(conn: &Connection, max_age_ms: i64) -> Result<Vec<Value>, String> {
+    let mut stmt = conn
+        .prepare(&format!("SELECT {REQUEST_COLS} FROM agent_requests WHERE status = 'pending' AND ts >= ?1 ORDER BY id"))
+        .map_err(e)?;
+    let rows = stmt
+        .query_map([now_ms() - max_age_ms], request_row)
+        .map_err(e)?
+        .collect::<Result<_, _>>()
+        .map_err(e);
+    rows
+}
+
+/// Atomically move a fresh pending request to running, so it can only ever start once.
+pub fn claim_request(conn: &Connection, id: i64, max_age_ms: i64) -> Result<Value, String> {
+    let n = conn
+        .execute(
+            "UPDATE agent_requests SET status = 'running' WHERE id = ?1 AND status = 'pending' AND ts >= ?2",
+            params![id, now_ms() - max_age_ms],
+        )
+        .map_err(e)?;
+    if n == 0 {
+        return Err(
+            "This agent request is no longer waiting (it was answered, cancelled or timed out)."
+                .into(),
+        );
+    }
+    get_request(conn, id)
+}
+
+/// Move a request from `from` to its final status. Returns false when it was not in `from`.
+pub fn finish_request(
+    conn: &Connection,
+    id: i64,
+    from: &str,
+    status: &str,
+    exit_code: Option<i64>,
+    output: &str,
+) -> Result<bool, String> {
+    conn.execute(
+        "UPDATE agent_requests SET status = ?3, exit_code = ?4, output = ?5 WHERE id = ?1 AND status = ?2",
+        params![id, from, status, exit_code, output],
+    )
+    .map(|n| n > 0)
+    .map_err(e)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_requests_lifecycle() {
+        let dir = tmp("req");
+        let c = open(&dir).unwrap();
+        let a = insert_request(&c, "claude-code", "web", "sudo apt update").unwrap();
+        let b = insert_request(&c, "claude-code", "web", "sudo reboot").unwrap();
+        assert_eq!(pending_requests(&c, 60_000).unwrap().len(), 2);
+
+        let r = claim_request(&c, a, 60_000).unwrap();
+        assert_eq!(
+            (r["status"].as_str(), r["command"].as_str()),
+            (Some("running"), Some("sudo apt update"))
+        );
+        assert!(
+            claim_request(&c, a, 60_000).is_err(),
+            "a request starts only once"
+        );
+        assert!(finish_request(&c, a, "running", "done", Some(0), "ok").unwrap());
+        assert_eq!(get_request(&c, a).unwrap()["exitCode"], 0);
+
+        // the agent gave up: a later approval must fail
+        assert!(finish_request(&c, b, "pending", "expired", None, "").unwrap());
+        assert!(claim_request(&c, b, 60_000).is_err());
+        assert!(
+            !finish_request(&c, b, "pending", "denied", None, "").unwrap(),
+            "final states stick"
+        );
+
+        // stale requests (agent process died) are neither listed nor claimable
+        let old = insert_request(&c, "x", "web", "id").unwrap();
+        c.execute("UPDATE agent_requests SET ts = 0 WHERE id = ?1", [old])
+            .unwrap();
+        assert!(pending_requests(&c, 60_000).unwrap().is_empty());
+        assert!(claim_request(&c, old, 60_000).is_err());
+
+        let bad = c.execute(
+            "UPDATE agent_requests SET status = 'approved' WHERE id = ?1",
+            [old],
+        );
+        assert!(bad.is_err(), "CHECK constraint rejects unknown statuses");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_v1_database_to_v2() {
+        let dir = tmp("v1");
+        {
+            let mut c = Connection::open(dir.join("hostdeck.db")).unwrap();
+            let tx = c.transaction().unwrap();
+            tx.execute_batch(SCHEMA_V1).unwrap();
+            tx.execute_batch("PRAGMA user_version = 1; INSERT INTO kv (key, value) VALUES ('view', '\"hosts\"');").unwrap();
+            tx.commit().unwrap();
+        }
+        let c = open(&dir).unwrap();
+        let v: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 2);
+        assert_eq!(read(&c).unwrap()["view"], "hosts", "v1 data kept");
+        assert!(insert_request(&c, "c", "h", "id").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn count(conn: &Connection, table: &str) -> i64 {
         conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
@@ -341,7 +514,7 @@ mod tests {
                 { "id": "s2", "name": "Mem", "command": "free -h\nuptime", "run": false }
             ],
             "tunnels": [{ "id": "t1", "name": "PG", "alias": "db", "kind": "local", "spec": "5432 localhost:5432", "autostart": true }],
-            "agents": { "enabled": true, "hosts": { "web": "full", "db": "read", "x": "off" } },
+            "agents": { "enabled": true, "interactive": true, "hosts": { "web": "full", "db": "read", "x": "off" } },
             "sync": { "folder": "D:\\Sync", "auto": true, "syncedAt": 5 },
             "view": "hosts",
             "updatedAt": 42

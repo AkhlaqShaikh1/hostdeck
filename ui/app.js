@@ -187,11 +187,11 @@ const THEMES = {
 };
 
 const DEFAULTS = {
-  settings: { theme: 'midnight', fontSize: 14, cursorStyle: 'block', cursorBlink: true, copyOnSelect: false, rightClickPaste: true, autoReconnect: true, updateCheck: true },
+  settings: { theme: 'midnight', fontSize: 14, cursorStyle: 'block', cursorBlink: true, copyOnSelect: false, rightClickPaste: true, confirmPaste: true, autoReconnect: true, updateCheck: true },
   fav: [], recent: {}, snippets: [], tunnels: [], collapsedGroups: [], sidebarCollapsed: false, view: 'hosts',
   sync: { folder: '', auto: true, syncedAt: 0 },
   // AI agent access (never synced: permissions stay per device)
-  agents: { enabled: false, hosts: {} },
+  agents: { enabled: false, interactive: false, hosts: {} },
 };
 let S = structuredClone(DEFAULTS);
 let saveTimer = null;
@@ -435,7 +435,12 @@ function onExit({ id, code }) {
   p.code = code;
   p.log = null;
   setState(p, 'dead');
-  if (p.kind === 'tool') { p.term.write('\r\n\x1b[90m[done — press any key to close]\x1b[0m\r\n'); loadKeys(); return; }
+  if (p.kind === 'tool') {
+    const sent = p.cmd === 'agent_request_run' ? `exit ${code}, output sent to the agent. ` : '';
+    p.term.write(`\r\n\x1b[90m[${sent}done — press any key to close]\x1b[0m\r\n`);
+    loadKeys();
+    return;
+  }
   maybeAutoReconnect(p) || showEnded(p);
   renderHosts();
 }
@@ -524,7 +529,7 @@ function addPane(ws, spec) {
   el.addEventListener('contextmenu', (e) => {
     if (!S.settings.rightClickPaste) return;
     e.preventDefault();
-    if (term.hasSelection()) { navigator.clipboard.writeText(term.getSelection()); term.clearSelection(); } else pasteInto(pane);
+    if (term.hasSelection()) { copyText(term.getSelection()); term.clearSelection(); } else pasteInto(pane);
   });
 
   if (pane.kind === 'ssh') { S.recent[pane.alias] = Date.now(); persist(false); }
@@ -591,8 +596,9 @@ function openLocal() {
 
 function openTool(title, cmd, args) {
   const ws = newWorkspace();
-  addPane(ws, { kind: 'tool', title, cmd, args });
+  const pane = addPane(ws, { kind: 'tool', title, cmd, args });
   activate(ws);
+  return pane;
 }
 
 function split(dir, spec) {
@@ -830,7 +836,16 @@ async function toggleLog(p = focusedPane()) {
 async function pasteInto(pane) {
   try {
     const text = await navigator.clipboard.readText();
-    if (text) pane.term.paste(text);
+    if (!text) return;
+    // Multi-line text runs each line on Enter, unless the shell has bracketed paste on.
+    const lines = text.replace(/\r?\n$/, '').split(/\r?\n/);
+    if (S.settings.confirmPaste && lines.length > 1 && !pane.term.modes.bracketedPasteMode) {
+      const preview = lines.slice(0, 5).join('\n') + (lines.length > 5 ? `\n… (${lines.length - 5} more)` : '');
+      const ok = await confirmDialog(`Paste ${lines.length} lines?`, `Each line may run as a command.\n\n${preview}`, 'Paste');
+      pane.term.focus();
+      if (!ok) return;
+    }
+    pane.term.paste(text);
   } catch { toast('Clipboard unavailable', 'error'); }
 }
 
@@ -1687,6 +1702,8 @@ const ACCESS = [['off', 'Off'], ['read', 'Read'], ['full', 'Full']];
 function renderAgents() {
   const exe = paths.exe ?? 'hostdeck';
   $('#agents-enabled').checked = S.agents.enabled;
+  $('#agents-interactive').checked = S.agents.interactive;
+  $('#agents-interactive-row').hidden = !S.agents.enabled;
   $('#agent-cmd-claude').textContent = `claude mcp add hostdeck -- "${exe}" mcp`;
   $('#agent-cmd-json').textContent = JSON.stringify({ mcpServers: { hostdeck: { command: exe, args: ['mcp'] } } });
   $('#agent-folder').textContent = paths.agentFolder ?? '';
@@ -1721,6 +1738,50 @@ $('#agents-enabled').addEventListener('change', (e) => {
   renderAgents();
   toast(S.agents.enabled ? 'AI agents can now use the hosts you share' : 'AI agent access turned off');
 });
+
+$('#agents-interactive').addEventListener('change', async (e) => {
+  if (e.target.checked && !await confirmDialog('Allow interactive commands?',
+    'Agents can then ask you to run any command, including sudo, on hosts with Full access. Read each command before you approve it.', 'Allow')) {
+    e.target.checked = false;
+    return;
+  }
+  S.agents.interactive = e.target.checked;
+  persist(false);
+});
+
+// Interactive requests: `hostdeck mcp` queues them in hostdeck.db; the user approves each one here.
+let agentReq = null; // the request on screen
+const plainLine = (s) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
+
+async function pollAgentRequests() {
+  if (!S.agents.enabled || !S.agents.interactive || agentReq) return;
+  let list = [];
+  try { list = await invoke('agent_requests'); } catch { return; }
+  if (!list.length || agentReq) return;
+  agentReq = list[0];
+  $('#agent-req-who').textContent = `${agentReq.client} asks to run this on ${fullName(agentReq.host)}:`;
+  $('#agent-req-cmd').textContent = agentReq.command;
+  $('#agent-req').showModal();
+  $('#agent-req-deny').focus(); // an Enter meant for a terminal must never approve
+}
+setInterval(pollAgentRequests, 1500);
+
+function answerAgentRequest(run) {
+  const r = agentReq;
+  if (!r) return;
+  agentReq = null;
+  $('#agent-req').close();
+  if (!run) {
+    invoke('agent_request_deny', { id: r.id }).then(() => toast('Denied the agent request')).catch((e) => toast(String(e), 'error'));
+    return;
+  }
+  const cmd = plainLine(r.command);
+  const pane = openTool(`Agent: ${cmd.length > 40 ? `${cmd.slice(0, 40)}…` : cmd}`, 'agent_request_run', { id: r.id });
+  pane?.term.write(`\x1b[90m[${plainLine(r.client)} on ${plainLine(fullName(r.host))}: ${cmd}]\x1b[0m\r\n`);
+}
+$('#agent-req-run').addEventListener('click', () => answerAgentRequest(true));
+$('#agent-req-deny').addEventListener('click', () => answerAgentRequest(false));
+$('#agent-req').addEventListener('close', () => answerAgentRequest(false)); // Esc denies
 
 async function loadAgentLog() {
   let entries = [];
@@ -1765,12 +1826,13 @@ function renderSettings() {
   $('#s-blink').checked = st.cursorBlink;
   $('#s-copysel').checked = st.copyOnSelect;
   $('#s-rclick').checked = st.rightClickPaste;
+  $('#s-confirmpaste').checked = st.confirmPaste;
   $('#s-reconnect').checked = st.autoReconnect;
   $('#s-update').checked = st.updateCheck;
 }
 $('#s-font').addEventListener('input', (e) => { S.settings.fontSize = +e.target.value; applySettings(); });
 $('#s-cursor').addEventListener('click', (e) => { const v = e.target.closest('button')?.dataset.v; if (v) { S.settings.cursorStyle = v; applySettings(); } });
-for (const [id, key] of [['#s-blink', 'cursorBlink'], ['#s-copysel', 'copyOnSelect'], ['#s-rclick', 'rightClickPaste'], ['#s-reconnect', 'autoReconnect'], ['#s-update', 'updateCheck']]) {
+for (const [id, key] of [['#s-blink', 'cursorBlink'], ['#s-copysel', 'copyOnSelect'], ['#s-rclick', 'rightClickPaste'], ['#s-confirmpaste', 'confirmPaste'], ['#s-reconnect', 'autoReconnect'], ['#s-update', 'updateCheck']]) {
   $(id).addEventListener('change', (e) => { S.settings[key] = e.target.checked; applySettings(); });
 }
 function openSettings() { renderSettings(); renderSync(); $('#settings').showModal(); }
@@ -1975,7 +2037,12 @@ window.addEventListener('keydown', (e) => {
     else if (k === 'Tab') cycleTab(-1);
     else if (/^Digit[1-9]$/.test(k)) activate(tabs[+k.slice(5) - 1]);
     else handled = false;
-  } else if (k === 'Tab' && !inDialog) cycleTab(1);
+  } else if (k === 'KeyC' && p && !typing && p.term.hasSelection()) {
+    // Windows Terminal style: copy when text is selected, otherwise ^C reaches the shell.
+    copyText(p.term.getSelection());
+    p.term.clearSelection();
+  } else if (k === 'KeyV' && p && !typing) pasteInto(p);
+  else if (k === 'Tab' && !inDialog) cycleTab(1);
   else if (k === 'Comma') openSettings();
   else if ((k === 'Equal' || k === 'NumpadAdd') && !typing) zoom(1);
   else if ((k === 'Minus' || k === 'NumpadSubtract') && !typing) zoom(-1);

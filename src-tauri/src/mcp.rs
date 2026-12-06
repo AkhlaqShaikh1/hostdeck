@@ -6,6 +6,8 @@
 //! - per-host access: off / read (list, read, download) / full (also run commands, write, upload);
 //! - permissions are re-read from hostdeck.json on every call, so changes apply immediately;
 //! - ssh runs with BatchMode, so an agent can never answer a password prompt;
+//! - `run_interactive` (opt-in) only queues a request: the user approves it in the GUI, which runs
+//!   it in a visible terminal where the user types any password; the agent gets the output only;
 //! - every call is recorded in the agent_log table of hostdeck.db (commands and paths, never file contents).
 use crate::{db, sftp, sshconfig, state};
 use serde_json::{json, Value};
@@ -20,6 +22,9 @@ use std::{
 const OUTPUT_CAP: usize = 64 * 1024;
 const READ_DEFAULT: u64 = 256 * 1024;
 const READ_MAX: u64 = 2 * 1024 * 1024;
+/// How long a queued interactive request may wait; older ones are ignored by the GUI.
+pub const REQUEST_MAX_AGE_MS: i64 = 15 * 60 * 1000;
+const COMMAND_MAX: usize = 4000;
 
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 enum Access {
@@ -30,6 +35,8 @@ enum Access {
 
 struct Policy {
     enabled: bool,
+    /// Agents may queue commands for the user to approve and run in a visible terminal.
+    interactive: bool,
     hosts: HashMap<String, Access>,
     /// The only local folder agent file transfers may read from or write to.
     folder: PathBuf,
@@ -103,6 +110,7 @@ impl Policy {
             .unwrap_or_default();
         Policy {
             enabled: a["enabled"].as_bool() == Some(true),
+            interactive: a["interactive"].as_bool() == Some(true),
             hosts,
             folder: a["folder"]
                 .as_str()
@@ -131,6 +139,20 @@ impl Policy {
             Err(format!("Host '{host}' is shared read-only. Running commands or writing needs 'Full' access, which only the user can grant in Hostdeck → Agents."))
         }
     }
+
+    fn require_interactive(&self, host: &str) -> Result<(), String> {
+        self.require(host, Access::Full)?;
+        if self.interactive {
+            Ok(())
+        } else {
+            Err("Interactive commands are turned off. The user can allow them in Hostdeck → Agents.".into())
+        }
+    }
+}
+
+/// Policy check for the GUI before it starts an approved interactive request.
+pub fn interactive_allowed(host: &str) -> Result<(), String> {
+    Policy::load().require_interactive(host)
 }
 
 fn tools() -> Value {
@@ -148,6 +170,15 @@ fn tools() -> Value {
                 "host": host,
                 "command": { "type": "string", "description": "Command line, run by the remote user's shell" },
                 "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600, "description": "Default 60" }
+            } }
+        },
+        {
+            "name": "run_interactive",
+            "description": "Run a command that needs a terminal or the user's input, such as sudo with a password prompt. The user sees the command in Hostdeck, approves or denies it, and types any password themselves in a visible terminal; you never see what they type. Returns exit code and the terminal output (last 64 KB). Waits up to timeout_secs for approval and completion. Needs 'full' access and the user's opt-in. Use run_command for anything that does not need input.",
+            "inputSchema": { "type": "object", "required": ["host", "command"], "properties": {
+                "host": host,
+                "command": { "type": "string", "description": "Command line, run by the remote user's shell with a TTY" },
+                "timeout_secs": { "type": "integer", "minimum": 10, "maximum": 900, "description": "Default 300" }
             } }
         },
         {
@@ -250,7 +281,51 @@ async fn run_command(host: &str, command: &str, timeout: u64) -> Result<String, 
     ))
 }
 
-async fn call(policy: &Policy, name: &str, args: &Value) -> Result<String, String> {
+/// Queue a request for the GUI and wait until the user has run, denied or ignored it.
+async fn run_interactive(
+    client: &str,
+    host: &str,
+    command: &str,
+    timeout: u64,
+) -> Result<String, String> {
+    if command.len() > COMMAND_MAX || command.contains(' ') {
+        return Err(format!(
+            "command must be at most {COMMAND_MAX} bytes with no NUL characters"
+        ));
+    }
+    let dir = state::config_dir();
+    let id = db::open(&dir).and_then(|c| db::insert_request(&c, client, host, command))?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let conn = db::open(&dir)?;
+        let r = db::get_request(&conn, id)?;
+        match r["status"].as_str().unwrap_or("") {
+            "done" => {
+                let code = r["exitCode"]
+                    .as_i64()
+                    .map_or("unknown".into(), |c| c.to_string());
+                return Ok(format!(
+                    "exit code: {code}
+--- terminal output ---
+{}",
+                    r["output"].as_str().unwrap_or("")
+                ));
+            }
+            "denied" => return Err("The user denied this command.".into()),
+            "expired" => return Err("This request was cancelled.".into()),
+            _ => {}
+        }
+        if tokio::time::Instant::now() >= deadline {
+            if db::finish_request(&conn, id, "pending", "expired", None, "")? {
+                return Err(format!("No answer within {timeout}s. The Hostdeck app must be open for the user to approve interactive commands."));
+            }
+            return Err(format!("The user approved the command, but it was still running after {timeout}s. Ask the user for the result."));
+        }
+    }
+}
+
+async fn call(policy: &Policy, client: &str, name: &str, args: &Value) -> Result<String, String> {
     let host = || arg(args, "host");
     match name {
         "list_hosts" => {
@@ -302,6 +377,12 @@ async fn call(policy: &Policy, name: &str, args: &Value) -> Result<String, Strin
             policy.require(host, Access::Full)?;
             let timeout = args["timeout_secs"].as_u64().unwrap_or(60).clamp(1, 600);
             run_command(host, arg(args, "command")?, timeout).await
+        }
+        "run_interactive" => {
+            let host = host()?;
+            policy.require_interactive(host)?;
+            let timeout = args["timeout_secs"].as_u64().unwrap_or(300).clamp(10, 900);
+            run_interactive(client, host, arg(args, "command")?, timeout).await
         }
         "list_directory" => {
             let host = host()?;
@@ -390,7 +471,7 @@ async fn call(policy: &Policy, name: &str, args: &Value) -> Result<String, Strin
 fn detail(name: &str, args: &Value) -> String {
     let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
     match name {
-        "run_command" => s("command"),
+        "run_command" | "run_interactive" => s("command"),
         "list_directory" | "read_file" | "write_file" => s("path"),
         "download_file" => format!("{} → {}", s("remote_path"), s("local_path")),
         "upload_file" => format!("{} → {}", s("local_path"), s("remote_path")),
@@ -445,7 +526,7 @@ async fn handle(msg: &Value, client: &mut String, policy: impl Fn() -> Policy) -
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            let res = call(&policy(), name, &args).await;
+            let res = call(&policy(), client, name, &args).await;
             let (ok, text) = match res {
                 Ok(t) => (true, t),
                 Err(e) => (false, e),
@@ -487,6 +568,9 @@ pub fn run() -> i32 {
 mod tests {
     use super::*;
 
+    /// Tests that point HOSTDECK_CONFIG_DIR somewhere must not run at the same time.
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn policy() -> Policy {
         Policy::from_state(
             &json!({ "agents": { "enabled": true, "hosts": { "web": "full", "db": "read", "old": "off", "wsl:Ubuntu:box": "read" } } }),
@@ -523,7 +607,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // serializes env-var tests; each has its own runtime
     async fn protocol_flow() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         // keep the activity log written by tools/call out of the real config folder
         let dir = std::env::temp_dir().join(format!("hostdeck-mcp-{}", std::process::id()));
         std::env::set_var("HOSTDECK_CONFIG_DIR", &dir);
@@ -583,6 +669,97 @@ mod tests {
             (Some("claude-code"), Some("run_command"), Some(false))
         );
         assert_eq!(entry["detail"], "rm -rf /");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // serializes env-var tests; each has its own runtime
+    async fn interactive_requests_need_opt_in_and_user_approval() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("hostdeck-mcp-int-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("HOSTDECK_CONFIG_DIR", &dir);
+        let cmd = |c: &str| json!({ "host": "web", "command": c, "timeout_secs": 10 });
+
+        // off unless opted in, and never on read-only hosts; nothing is queued when refused
+        let err = call(&policy(), "c", "run_interactive", &cmd("sudo id"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("turned off"), "{err}");
+        let on = Policy::from_state(
+            &json!({ "agents": { "enabled": true, "interactive": true, "hosts": { "web": "full", "db": "read" } } }),
+        );
+        let err = call(
+            &on,
+            "c",
+            "run_interactive",
+            &json!({ "host": "db", "command": "sudo id" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("read-only"), "{err}");
+        let err = call(&on, "c", "run_interactive", &cmd("a b"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("NUL"), "{err}");
+        assert!(
+            db::pending_requests(&db::open(&dir).unwrap(), REQUEST_MAX_AGE_MS)
+                .unwrap()
+                .is_empty()
+        );
+
+        // the GUI: wait for the request, then answer it
+        let answer = |status: &'static str| {
+            let dir = dir.clone();
+            async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let c = db::open(&dir).unwrap();
+                    let Some(r) = db::pending_requests(&c, REQUEST_MAX_AGE_MS).unwrap().pop()
+                    else {
+                        continue;
+                    };
+                    assert_eq!(
+                        (r["client"].as_str(), r["host"].as_str()),
+                        (Some("claude-code"), Some("web"))
+                    );
+                    let id = r["id"].as_i64().unwrap();
+                    if status == "done" {
+                        db::claim_request(&c, id, REQUEST_MAX_AGE_MS).unwrap();
+                        db::finish_request(
+                            &c,
+                            id,
+                            "running",
+                            "done",
+                            Some(0),
+                            "[sudo] password for me:
+uid=0(root)",
+                        )
+                        .unwrap();
+                    } else {
+                        db::finish_request(&c, id, "pending", status, None, "").unwrap();
+                    }
+                    break;
+                }
+            }
+        };
+        let args = cmd("sudo id");
+        let (res, ()) = tokio::join!(
+            call(&on, "claude-code", "run_interactive", &args),
+            answer("done")
+        );
+        let out = res.unwrap();
+        assert!(
+            out.starts_with("exit code: 0") && out.contains("uid=0(root)"),
+            "{out}"
+        );
+        let args = cmd("sudo rm -rf /");
+        let (res, ()) = tokio::join!(
+            call(&on, "claude-code", "run_interactive", &args),
+            answer("denied")
+        );
+        assert!(res.unwrap_err().contains("denied"));
+        assert_eq!(detail("run_interactive", &cmd("sudo id")), "sudo id");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -113,6 +113,10 @@
             <span><strong>Allow AI agents</strong><small>Claude Code and other MCP clients can use the hosts you share below.</small></span>
             <input type="checkbox" id="agents-enabled" role="switch">
           </label>
+          <label class="agent-master" id="agents-interactive-row">
+            <span><strong>Allow interactive commands</strong><small>Agents can ask to run a command that needs your input, such as sudo, on a host with Full access. You approve each one, and it runs in a new tab where you type any password. The agent gets only the output.</small></span>
+            <input type="checkbox" id="agents-interactive" role="switch">
+          </label>
           <div class="view-head spaced"><h2>Connect an agent</h2></div>
           <div class="agent-setup">
             <p class="view-hint">Claude Code:</p>
@@ -326,6 +330,20 @@
     </form>
   </dialog>
 
+  <!-- Agent asks to run an interactive command -->
+  <dialog id="agent-req" class="sheet narrow" aria-labelledby="agent-req-title">
+    <header class="sheet-head">
+      <h2 id="agent-req-title">Agent wants to run a command</h2>
+      <p class="muted" id="agent-req-who"></p>
+    </header>
+    <pre class="agent-req-cmd mono" id="agent-req-cmd"></pre>
+    <p class="muted agent-req-note">It opens in a new tab. Type any password there. The agent sees the output, never your keystrokes.</p>
+    <footer class="sheet-foot">
+      <button type="button" class="btn" id="agent-req-deny">Deny</button>
+      <button type="button" class="btn btn-primary" id="agent-req-run">Run in terminal</button>
+    </footer>
+  </dialog>
+
   <!-- Confirm -->
   <dialog id="confirm" class="sheet narrow" aria-labelledby="confirm-title">
     <header class="sheet-head">
@@ -377,6 +395,7 @@
       <label class="setting toggle"><span>Blinking cursor</span><input type="checkbox" id="s-blink" role="switch"></label>
       <label class="setting toggle"><span>Copy on select</span><input type="checkbox" id="s-copysel" role="switch"></label>
       <label class="setting toggle"><span>Right-click pastes</span><input type="checkbox" id="s-rclick" role="switch"></label>
+      <label class="setting toggle"><span>Confirm multi-line paste<small class="help">Asks before pasting several lines into a shell that would run each one.</small></span><input type="checkbox" id="s-confirmpaste" role="switch"></label>
       <label class="setting toggle"><span>Reconnect dropped sessions automatically<small class="help">Retries up to 5 times when ssh exits with code 255.</small></span><input type="checkbox" id="s-reconnect" role="switch"></label>
       <label class="setting toggle"><span>Check for updates on startup<small class="help">Asks GitHub once per launch whether a newer release exists. Sends nothing about you or your hosts.</small></span><input type="checkbox" id="s-update" role="switch"></label>
 
