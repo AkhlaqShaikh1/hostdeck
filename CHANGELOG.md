@@ -3,6 +3,18 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-07
+
+### Added
+
+- Ctrl+C copies when terminal text is selected and still sends `^C` otherwise. Ctrl+V pastes.
+- Asks before pasting several lines into a shell without bracketed paste. Toggle in Settings.
+- Agents can ask to run interactive commands, such as `sudo` with a password, through the new `run_interactive` MCP tool. You approve each one in Hostdeck, and it runs in a new tab where you type the password. The agent gets only the output. It is off by default; turn on "Allow interactive commands" in Agents. It needs Full access on the host.
+
+### Fixed
+
+- Right-click copy now shows the "Copied" toast and reports clipboard errors.
+
 ## [0.3.1] - 2026-12-01
 
 ### Fixed
