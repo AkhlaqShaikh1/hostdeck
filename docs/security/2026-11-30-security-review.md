@@ -179,6 +179,20 @@ Residual risk: once approved, the command runs with whatever privileges the user
 
 **Regression tests:** `mcp::tests::interactive_requests_need_opt_in_and_user_approval`, `db::tests::agent_requests_lifecycle`, `db::tests::migrates_v1_database_to_v2`, `pty::tests::plain_text_strips_terminal_codes`. Plus an end-to-end run with the built `hostdeck mcp` and the GUI driven over CDP: approve, deny, Esc, policy downgrade, timeout, and logging.
 
+### HD-14: macOS self-update and installers (Accepted)
+
+Added after 0.4.1. The app is ad-hoc signed and not notarized, so there is no Apple signature to check. Integrity rests on TLS to GitHub and the GitHub release itself. Threats considered: the webview steering a download to another URL, a tampered or truncated download, a wrong app replacing Hostdeck, and a failed swap leaving no app.
+- `self_update` takes no arguments. Rust fetches `releases/latest` from the GitHub API with `/usr/bin/curl --proto =https --proto-redir =https`, so the webview can only start an update, never choose what is installed.
+- `update::pick_release` accepts only a strict `x.y.z` tag newer than the running version, an asset URL under `https://github.com/AkhlaqShaikh1/hostdeck/releases/download/` without `..` or whitespace, and a 64-hex `sha256:` digest from the API. Anything else is refused.
+- The download is checked with `shasum -a 256` against that digest. The extracted `Info.plist` must name the bundle id `dev.local.hostdeck`. All arguments are passed to `Command` without a shell.
+- The new bundle is extracted next to the old one, so both renames stay on one volume. If the second rename fails, the old app is put back. A translocated (read-only) app is refused.
+- The user confirms before the download, because the restart closes sessions and tunnels.
+- `install.sh` and the Homebrew cask download the same asset over HTTPS. The script checks the `.sha256` file from the same release, which catches corruption, not a hostile release. The cask uses `sha256 :no_check` because it tracks the latest release, and its `postflight` removes the quarantine flag.
+
+Residual risk: whoever can publish a release in this repository can ship code that self-update installs. That was already true for every manual download. Developer ID signing and notarization would add an Apple-checked signature.
+
+**Regression tests:** `update::tests::picks_only_a_newer_checked_release`, `update::tests::rejects_hostile_release_data`, `update::tests::finds_the_app_bundle`. The download and swap are not tested automatically (they need macOS and a real release).
+
 ## 4. Controls verified as working
 
 - **`~/.ssh/config` writes** validate every field, refuse newlines and quotes (which would allow directive injection), back up to `config.bak`, and preserve unknown lines. *Tests:* `sshconfig::tests::*`.

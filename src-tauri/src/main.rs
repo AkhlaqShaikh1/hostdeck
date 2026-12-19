@@ -8,6 +8,7 @@ mod sshconfig;
 mod state;
 mod sync;
 mod tools;
+mod update;
 
 use sshconfig::Host;
 use tauri::{AppHandle, Manager};
@@ -127,6 +128,8 @@ fn main() {
             sync::sync_lock,
             sync::sync_push,
             sync::sync_pull,
+            update::self_update,
+            update::restart_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hostdeck")

@@ -1859,9 +1859,25 @@ async function checkUpdate() {
     if (!r.ok) return;
     const tag = /^v?(\d+\.\d+\.\d+)$/.exec(String((await r.json()).tag_name ?? ''))?.[1];
     if (tag && newerVersion(tag, await window.__TAURI__.app.getVersion())) {
-      toast(`Hostdeck ${tag} is available`, 'ok', { label: 'Download', sticky: true, run: () => opener.openUrl(`${RELEASES}/tag/v${tag}`) });
+      const mac = navigator.userAgent.includes('Mac');
+      toast(`Hostdeck ${tag} is available`, 'ok', mac
+        ? { label: 'Update', sticky: true, run: selfUpdate }
+        : { label: 'Download', sticky: true, run: () => opener.openUrl(`${RELEASES}/tag/v${tag}`) });
     }
   } catch { /* offline: try again next launch */ }
+}
+
+// macOS: the backend picks the release itself; a file it downloads has no quarantine flag.
+async function selfUpdate() {
+  if (!await confirmDialog('Update Hostdeck', 'Hostdeck downloads the update, replaces the app and restarts. Open sessions and tunnels close.', 'Update and restart')) return;
+  toast('Downloading update…');
+  try {
+    const v = await invoke('self_update');
+    toast(`Updated to ${v}. Restarting…`);
+    setTimeout(() => invoke('restart_app'), 800);
+  } catch (e) {
+    toast(`Update failed: ${e}`, 'error', { label: 'Download', sticky: true, run: () => opener.openUrl(`${RELEASES}/latest`) });
+  }
 }
 
 // ================= command palette =================

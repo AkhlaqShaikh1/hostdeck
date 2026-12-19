@@ -42,6 +42,15 @@ jobs:
       - name: Build installers
         run: cargo tauri build
 
+      # self-update and install.sh fetch this fixed name from releases/latest; curl adds no quarantine flag
+      - name: Package macOS app for self-update
+        if: runner.os == 'macOS'
+        working-directory: src-tauri/target/release/bundle/macos
+        run: |
+          codesign --verify --deep --strict Hostdeck.app
+          COPYFILE_DISABLE=1 tar -czf Hostdeck_aarch64.app.tar.gz Hostdeck.app
+          shasum -a 256 Hostdeck_aarch64.app.tar.gz > Hostdeck_aarch64.app.tar.gz.sha256
+
       # SignPath signs the uploaded zip (msi/*.msi, nsis/*-setup.exe) and the signed copies
       # overwrite the unsigned ones in place. See .github/signpath/artifact-configuration.xml.
       - name: Upload unsigned Windows installers
@@ -80,3 +89,5 @@ jobs:
             src-tauri/target/release/bundle/rpm/*.rpm
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/target/release/bundle/dmg/*.dmg
+            src-tauri/target/release/bundle/macos/Hostdeck_aarch64.app.tar.gz
+            src-tauri/target/release/bundle/macos/Hostdeck_aarch64.app.tar.gz.sha256

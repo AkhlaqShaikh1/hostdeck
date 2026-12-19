@@ -45,6 +45,25 @@ The Agents view shows the exact command for your install. Its tools are `list_ho
 
 Download an installer from [Releases](../../releases), or build from source.
 
+**macOS (Apple Silicon):** install with curl or Homebrew. Neither leaves the quarantine flag on the app:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/AkhlaqShaikh1/hostdeck/main/install.sh | sh
+```
+
+```sh
+brew tap akhlaqshaikh1/hostdeck https://github.com/AkhlaqShaikh1/hostdeck
+brew install --cask akhlaqshaikh1/hostdeck/hostdeck
+```
+
+After that, Hostdeck updates itself: when a new release is out, click **Update** in the notice.
+
+The app is ad-hoc signed, not notarized. A browser download marks it with the quarantine flag, and macOS then kills `hostdeck` at launch (exit code 137, no dialog). This also breaks `hostdeck mcp`, so MCP clients show only "Connection closed". If you downloaded the `.dmg` with a browser, remove the flag after you move Hostdeck to Applications:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Hostdeck.app
+```
+
 ### Code signing policy
 
 Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).

@@ -24,6 +24,9 @@
     "shortDescription": "Desktop SSH host manager",
     "longDescription": "Hostdeck manages SSH hosts from ~/.ssh/config with terminal tabs and split panes, SFTP, tunnels, snippets, key management, encrypted sync and an MCP server for AI agents.",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "macOS": {
+      "signingIdentity": "-"
+    },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
       "nsis": {

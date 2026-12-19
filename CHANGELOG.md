@@ -3,6 +3,19 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- macOS self-update: the "new version" notice has an **Update** button that downloads the release, checks its SHA-256, replaces the app and restarts. The download has no quarantine flag, so the app is not killed at launch.
+- macOS install without a browser: `curl -fsSL https://raw.githubusercontent.com/AkhlaqShaikh1/hostdeck/main/install.sh | sh`, or the Homebrew cask in this repository (`brew tap akhlaqshaikh1/hostdeck https://github.com/AkhlaqShaikh1/hostdeck`).
+- Releases include `Hostdeck_aarch64.app.tar.gz` and its `.sha256`, which the installer and self-update use.
+
+### Fixed
+
+- The macOS app bundle is now ad-hoc signed after it is assembled. Before, it had only the linker's signature, and `codesign --verify --deep --strict` failed.
+- The README documents the `xattr -dr com.apple.quarantine` step that macOS needs after a browser download.
+
 ## [0.4.1] - 2026-12-19
 
 ### Fixed
