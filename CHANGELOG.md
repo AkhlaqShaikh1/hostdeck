@@ -3,6 +3,14 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] - 2026-12-19
+
+### Fixed
+
+- Right-click and Ctrl+V paste work on macOS, where the webview blocked clipboard reads.
+- A dropped network, such as a VPN disconnect, is now detected within about 45 seconds. ssh sends keepalives (`ServerAliveInterval 15`), so the session ends and auto-reconnect starts.
+- Auto-reconnect keeps retrying while the network is still down, with a growing delay (up to 10 attempts). After that, the Reconnect button shows.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added

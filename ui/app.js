@@ -669,11 +669,12 @@ function showEnded(pane) {
 // Retry after a network drop (exit 255) of a session that had been up, with a visible countdown.
 function maybeAutoReconnect(pane) {
   if (!S.settings.autoReconnect || pane.kind !== 'ssh' || pane.code !== 255) return false;
-  if (Date.now() - pane.started < 5000 || pane.retries >= 5) return false;
+  // A quick failure mid-retry (network still down) keeps retrying; a quick failure on first connect does not.
+  if ((Date.now() - pane.started < 5000 && !pane.retries) || pane.retries >= 10) return false;
   pane.retries++;
-  let left = 5;
+  let left = Math.min(5 * pane.retries, 30);
   const text = h('small', {}, '');
-  const tick = () => { text.textContent = `Reconnecting in ${left}s (attempt ${pane.retries} of 5)`; };
+  const tick = () => { text.textContent = `Reconnecting in ${left}s (attempt ${pane.retries} of 10)`; };
   tick();
   pane.endedEl?.remove();
   pane.endedEl = h('div', { class: 'ended', role: 'status' },
@@ -835,7 +836,7 @@ async function toggleLog(p = focusedPane()) {
 
 async function pasteInto(pane) {
   try {
-    const text = await navigator.clipboard.readText();
+    const text = await invoke('read_clipboard').catch(() => navigator.clipboard.readText());
     if (!text) return;
     // Multi-line text runs each line on Enter, unless the shell has bracketed paste on.
     const lines = text.replace(/\r?\n$/, '').split(/\r?\n/);

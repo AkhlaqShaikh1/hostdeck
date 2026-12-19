@@ -137,6 +137,9 @@ pub fn open_session(
     let (ssh, alias) = sshconfig::ssh_cmd(&alias);
     let mut cmd = CommandBuilder::new(ssh[0]);
     cmd.args(&ssh[1..]);
+    // Keepalives make ssh exit (255) on a dead link, e.g. after a VPN drop, so auto-reconnect can fire.
+    // shortcut: CLI -o overrides a per-host ServerAliveInterval in ~/.ssh/config; read the config if that matters.
+    cmd.args(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
     cmd.args(["--", alias]); // `--` so an alias can never be read as an ssh option
     spawn(app, &state, cmd, cols, rows, on_data, None)
 }

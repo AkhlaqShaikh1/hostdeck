@@ -12,6 +12,17 @@ mod tools;
 use sshconfig::Host;
 use tauri::{AppHandle, Manager};
 
+/// WKWebView on macOS rejects navigator.clipboard.readText(), so read it with pbpaste there.
+/// Elsewhere this errors and the frontend falls back to the web clipboard API.
+#[tauri::command]
+fn read_clipboard() -> Result<String, String> {
+    if !cfg!(target_os = "macos") {
+        return Err("unsupported".into());
+    }
+    let out = std::process::Command::new("pbpaste").output().map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 #[tauri::command]
 fn list_hosts() -> Result<Vec<Host>, String> {
     sshconfig::list(&sshconfig::path()).map_err(|e| e.to_string())
@@ -71,6 +82,7 @@ fn main() {
         .manage(sftp::Sftps::default())
         .manage(sync::SyncKey::default())
         .invoke_handler(tauri::generate_handler![
+            read_clipboard,
             list_hosts,
             list_wsl_hosts,
             save_host,
