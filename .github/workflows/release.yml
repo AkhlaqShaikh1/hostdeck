@@ -34,7 +34,7 @@ jobs:
           workspaces: src-tauri
 
       # prebuilt cargo-tauri from Tauri's GitHub releases instead of a ~10 min source build
-      - uses: cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536 # v1.29.0
+      - uses: cargo-bins/cargo-binstall@7798e8ee46eeeed4ee36147331e6e758adb40222 # v1.31.0
 
       - name: Install Tauri CLI
         run: cargo binstall tauri-cli --version "^2" --no-confirm
